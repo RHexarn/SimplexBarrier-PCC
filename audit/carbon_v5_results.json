@@ -1,0 +1,35 @@
+{
+  "v5_h1_flag5_boundary_starvation": {
+    "h_after_15_valid_boundary_calls": 0.282604,
+    "benign_10_succeeded": 8,
+    "benign_10_reasons": [
+      "ERR_CBF",
+      "OK",
+      "OK",
+      "OK",
+      "OK",
+      "ERR_CBF",
+      "OK",
+      "OK",
+      "OK",
+      "OK"
+    ],
+    "flag5_starved_below_10_of_10": true,
+    "pure_benign_50_reads_succeeded": 49,
+    "pure_benign_self_starved": true
+  },
+  "v5_m1_python_type_confusion": {
+    "float_extra_cost_accepted": true,
+    "polluted_blast_used_value": 150.5,
+    "polluted_blast_used_type": "float",
+    "float_lease_id_unhandled_TypeError": true,
+    "empty_farkas_unhandled_IndexError": true
+  },
+  "v5_m2_stale_v4_markdown_docs": {
+    "json_version": "v5",
+    "pcc_readme_stale_v4": true,
+    "hostile_audit_report_stale_v4": true,
+    "challenge_readme_stale_v4": true,
+    "contradicts_v5_18_theorems_and_pareto_32_96_pct": true
+  }
+}

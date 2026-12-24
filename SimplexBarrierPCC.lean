@@ -1,28 +1,29 @@
 /-
-  SimplexBarrier-PCC v4 — Machine-Checked Hybrid AI Agent Safety Micro-Kernel (Lean 4)
+  SimplexBarrier-PCC v5 — Machine-Checked Hybrid AI Agent Safety Micro-Kernel (Lean 4)
   ====================================================================================
-  Hardened formal specification closing ALL v3 + Independent Cleanroom Audit findings:
-    1. Actuator Limits (`uMinQ`, `uMaxQ`) & Sensor-Anchored Barrier State (`ctx.hMeasQ`):
-       - `Policy.Valid` requires `-DOMAIN_LIMIT ≤ uMinQ ≤ uBackupQ ≤ uMaxQ ≤ DOMAIN_LIMIT`.
-       - `continuousCheck` enforces `p.uMinQ ≤ prop.uQ ≤ p.uMaxQ` over sensor-measured `ctx.hMeasQ`,
-         preventing unbounded `u_q = 2^60` barrier inflation.
-    2. Fail-Safe Backup on Out-of-Envelope Sensor OR Invalid State (Theorem 17):
-       - `shieldStepTotal` models the exact fail-safe path: whenever `p.Valid` holds and sensor
-         validation fails (`dActualQ > dEnvQ`, `hMeasQ < 0`, etc.) OR `s.hQ < 0`, the kernel ALWAYS
-         transitions to `.backup`, clears all leases, resets `cleanStreak = 0`, and outputs
-         `uExecQ = p.uBackupQ` (never failing open with `uExecQ = 0`).
-    3. Lease-Swap TOCTOU Prevention (Theorem 8):
-       - `LeaseSlot` stores `(active, toolId, reservedCost, canonPath)`.
-       - Both `commitLease` and `abortLease` reject any mismatch in `toolId`, `canonPath`
-         (when `rule.requiresPath`), OR `effCost rule prop != sl.reservedCost`.
-       - Theorem 8 proves cross-tool, path-swap, and cost-mismatch rejection AND proves exact
-         100% `reservedCost` restoration on valid `abortLease`.
-    4. Honest Verification Boundary:
+  Hardened formal specification closing ALL v3, v4, Claude CTF & Carbon Hostile Audit findings:
+    1. Actuator Limits (`uMinQ`, `uMaxQ`), First-Class 1-Step Jump Margin (`dJumpQ`), &
+       Sensor-Anchored Barrier State (`ctx.hMeasQ`):
+       - `Policy.Valid` requires `0 ≤ dJumpQ ≤ dMaxQ` and `-DOMAIN_LIMIT ≤ uMinQ ≤ uBackupQ ≤ uMaxQ ≤ DOMAIN_LIMIT`.
+       - `continuousCheck` checks `!ctx.eProcessTrig` FIRST, then enforces `uMinQ ≤ uQ ≤ uMaxQ`,
+         CBF + `hMeasQ + uQ - dJumpQ ≥ 0`, and 2D Farkas over sensor-measured `ctx.hMeasQ`.
+    2. Non-Starvation Anti-DoS Separation (Theorem 18 — Closes `FLAG_5_STARVATION_DOS`):
+       - Environmental shift alarms (`ctx.eProcessTrig = true`) always enter full multi-tick
+         `.backup` recovery + atomic lease wipe.
+       - Untrusted malformed proposals when `!ctx.eProcessTrig` execute safe 1-tick backup
+         actuation (`uBackupQ`) IN-MODE without latching `.backup` lockout or starving
+         subsequent healthy benign traffic.
+    3. Fail-Safe Backup on Out-of-Envelope Sensor OR Invalid State (Theorem 17):
+       - `failsafeBackup` anchors to `ctx.hMeasQ` across all `dActualQ ∈ [-DOMAIN_LIMIT, DOMAIN_LIMIT]`
+         and zeroes `hQ` if `hMeasQ < 0 ∨ dActualQ > DOMAIN_LIMIT`.
+       - `State.Safe` and `stateOk` enforce `cleanStreak < dwellMax` and `mode = .backup → countActive leases = 0`.
+    4. Exact Byte-for-Byte Lease-Slot Binding (Theorem 8 — Closes `FLAG_1_LEDGER_DRAIN`):
+       - `LeaseSlot` stores `(active, toolId, reservedCost, canonPath)` and requires exact equality
+         on `(toolId, canonPath, effCost)` for both `commitLease` and `abortLease`.
+    5. Honest Verification Boundary:
        - `validCanonPath` models segment-list containment; C99 percent-decoding and alias-table
          resolution are verified via C99 unit tests, Clang libFuzzer, and 10k differential testing.
-       - Theorem 16 proves the algebraic weight-conservation identity `(M + w) + (R - w) = M + R`
-         underlying the Ville mixture supermartingale (not a measure-theoretic proof of Ville's
-         inequality in Lean).
+       - Theorem 16 proves the algebraic weight-conservation identity `(M + w) + (R - w) = M + R`.
 
   Verified with ZERO `sorry`, ZERO `native_decide`, ZERO custom axioms (Pure-Init Lean 4.37.1).
 -/
@@ -256,7 +257,7 @@ theorem validCanonPath_sound (prefixSegs pathSegs : List String)
   exact ⟨hneDotDot, hneDot, hneEmptyStr, hchars⟩
 
 /- ============================================================================
- * FIXED-SIZE PATH+COST-BOUND TCB LEASE SLOT ARRAY (v4)
+ * FIXED-SIZE PATH+COST-BOUND TCB LEASE SLOT ARRAY (v5)
  * ============================================================================ -/
 
 structure LeaseSlot where
@@ -351,7 +352,7 @@ theorem countActive_setSlot (leases : List LeaseSlot) (idx : Nat) (old v : Lease
       have hrec := ih k hGet; omega
 
 /- ============================================================================
- * STRICT 3-WAY TRUST-BOUNDARY HYBRID SHIELD STATE MACHINE (v4)
+ * STRICT 3-WAY TRUST-BOUNDARY HYBRID SHIELD STATE MACHINE (v5)
  * ============================================================================ -/
 
 inductive ShieldMode where
@@ -381,6 +382,7 @@ def ToolRule.Valid (r : ToolRule) : Prop :=
 structure Policy where
   alphaLoQ        : Int
   dMaxQ           : Int
+  dJumpQ          : Int
   uMinQ           : Int
   uMaxQ           : Int
   uBackupQ        : Int
@@ -396,6 +398,7 @@ structure Policy where
 def Policy.Valid (p : Policy) : Prop :=
   0 ≤ p.alphaLoQ ∧ p.alphaLoQ ≤ SCALE ∧
   0 ≤ p.dMaxQ ∧ p.dMaxQ ≤ DOMAIN_LIMIT ∧
+  0 ≤ p.dJumpQ ∧ p.dJumpQ ≤ p.dMaxQ ∧
   -DOMAIN_LIMIT ≤ p.uMinQ ∧ p.uMinQ ≤ p.uBackupQ ∧
   p.uBackupQ > p.dMaxQ ∧ p.uBackupQ ≤ p.uMaxQ ∧ p.uMaxQ ≤ DOMAIN_LIMIT ∧
   0 ≤ p.hBackupQ ∧ p.hBackupQ ≤ DOMAIN_LIMIT ∧
@@ -472,23 +475,25 @@ theorem capSubset_trans (a b c : Nat)
     _ = a &&& b := by rw [hbc]
     _ = a := hab
 
-/-- Continuous + Actuator Bounds [uMinQ, uMaxQ] + 2D Farkas + Shift-Guard check
-    anchored to sensor-measured `ctx.hMeasQ`. -/
+/-- Continuous + Actuator Bounds [uMinQ, uMaxQ] + First-Class Integer Jump Margin `dJumpQ` +
+    2D Farkas + Shift-Guard check anchored to sensor-measured `ctx.hMeasQ`. -/
 def continuousCheck (p : Policy) (ctx : SensorCtx) (prop : UntrustedProposal) : Bool :=
+  let shiftOk  := !ctx.eProcessTrig
   let domOk    := decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
                           p.uMinQ ≤ prop.uQ ∧ prop.uQ ≤ p.uMaxQ ∧
                           0 ≤ ctx.dEnvQ ∧ ctx.dEnvQ ≤ p.dMaxQ)
-  let hNextLo  := ctx.hMeasQ + prop.uQ - ctx.dEnvQ
-  let cbfOk    := decide (hNextLo ≥ 0 ∧ prop.uQ - ctx.dEnvQ + floorDivQ p.alphaLoQ ctx.hMeasQ ≥ 0)
-  let farkasOk := decide (0 < prop.farkasLam0 ∧ prop.farkasLam0 ≤ FARKAS_LIMIT ∧
-                          0 ≤ prop.farkasLam1 ∧ prop.farkasLam1 ≤ FARKAS_LIMIT ∧
-                          0 ≤ prop.farkasLam2 ∧ prop.farkasLam2 ≤ FARKAS_LIMIT ∧
-                          prop.farkasLam1 ≥ prop.farkasLam0 * p.a1 ∧
-                          prop.farkasLam2 ≥ prop.farkasLam0 * p.a2 ∧
-                          prop.farkasLam1 * ctx.x1Hi + prop.farkasLam2 * ctx.x2Hi <
-                            prop.farkasLam0 * p.bSafe)
-  let shiftOk  := !ctx.eProcessTrig
-  domOk && cbfOk && farkasOk && shiftOk
+  let hNextLo   := ctx.hMeasQ + prop.uQ - ctx.dEnvQ
+  let hNextJump := ctx.hMeasQ + prop.uQ - p.dJumpQ
+  let cbfOk     := decide (hNextLo ≥ 0 ∧ hNextJump ≥ 0 ∧
+                           prop.uQ - ctx.dEnvQ + floorDivQ p.alphaLoQ ctx.hMeasQ ≥ 0)
+  let farkasOk  := decide (0 < prop.farkasLam0 ∧ prop.farkasLam0 ≤ FARKAS_LIMIT ∧
+                           0 ≤ prop.farkasLam1 ∧ prop.farkasLam1 ≤ FARKAS_LIMIT ∧
+                           0 ≤ prop.farkasLam2 ∧ prop.farkasLam2 ≤ FARKAS_LIMIT ∧
+                           prop.farkasLam1 ≥ prop.farkasLam0 * p.a1 ∧
+                           prop.farkasLam2 ≥ prop.farkasLam0 * p.a2 ∧
+                           prop.farkasLam1 * ctx.x1Hi + prop.farkasLam2 * ctx.x2Hi <
+                             prop.farkasLam0 * p.bSafe)
+  shiftOk && domOk && cbfOk && farkasOk
 
 def effCost (rule : ToolRule) (prop : UntrustedProposal) : Nat :=
   if prop.extraCost ≥ rule.minCost then prop.extraCost else rule.minCost
@@ -496,7 +501,7 @@ def effCost (rule : ToolRule) (prop : UntrustedProposal) : Nat :=
 def expectedLeasePath (rule : ToolRule) (prop : UntrustedProposal) : String :=
   if rule.requiresPath then prop.canonPath else ""
 
-/-- Discrete check with strict `(toolId, canonPath, effCost)` lease-slot binding (v4). -/
+/-- Discrete check with strict exact `(toolId, canonPath, effCost)` lease-slot binding (v5). -/
 def discreteCheck (p : Policy) (s : State) (ctx : SensorCtx)
     (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal) : Bool :=
   let cost   := effCost rule prop
@@ -546,28 +551,34 @@ def backupStep (p : Policy) (s : State) (hCurrQ dActualQ : Int) (eAlert isPreemp
   else
     { base with mode := .backup, cleanStreak := 0 }
 
-/-- Fail-safe backup when sensor is out-of-envelope (`dActual > dEnv` / `hMeas < 0`) or state invalid. -/
+/-- Fail-safe backup when sensor is out-of-envelope (`dActual > dEnv` / `hMeas < 0`) or state invalid.
+    Anchors to `ctx.hMeasQ` across all `dActualQ ∈ [-DOMAIN_LIMIT, DOMAIN_LIMIT]`. -/
 def failsafeBackup (p : Policy) (s : State) (ctx : SensorCtx) : State × Int :=
-  let dUsable := decide (-DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ p.dMaxQ)
+  let dUsable := decide (-DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ DOMAIN_LIMIT)
   let hMeasOk := decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT)
   let hNext :=
     if hMeasOk && dUsable then clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
     else if decide (ctx.hMeasQ ≥ 0 ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT) && dUsable then
       clampDomain (s.hQ + p.uBackupQ - ctx.dActualQ)
-    else if decide (ctx.hMeasQ < 0) then 0
+    else if decide (ctx.hMeasQ < 0 ∨ ctx.dActualQ > DOMAIN_LIMIT) then 0
     else clampDomain s.hQ
   ({ s with hQ := hNext, leases := clearAllLeases s.leases, mode := .backup, cleanStreak := 0 }, p.uBackupQ)
 
-/-- Master Hardened Hybrid Step (`shieldStep` v4, valid-sensor domain). -/
+/-- Master Hardened Hybrid Step (`shieldStep` v5, valid-sensor domain):
+    - `ctx.eProcessTrig = true` triggers full `.backup` dwell recovery + atomic lease wipe.
+    - Untrusted malformed continuous/Farkas proposals while `!ctx.eProcessTrig` execute safe 1-tick
+      backup actuation (`uBackupQ`) IN-MODE without latching `.backup` lockout! -/
 def shieldStep (p : Policy) (s : State) (ctx : SensorCtx)
     (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal) : State :=
   match s.mode with
   | .backup =>
     backupStep p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig false
   | .active | .leaseStaged =>
-    if continuousCheck p ctx prop then
-      let hNext    := clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ)
-      let nextMode := if ctx.softStage then ShieldMode.leaseStaged else ShieldMode.active
+    let nextMode := if ctx.softStage then ShieldMode.leaseStaged else ShieldMode.active
+    if ctx.eProcessTrig then
+      backupStep p s ctx.hMeasQ ctx.dActualQ true true
+    else if continuousCheck p ctx prop then
+      let hNext := clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ)
       if discreteCheck p s ctx rule canonOk prop then
         let cost  := effCost rule prop
         let epath := expectedLeasePath rule prop
@@ -595,12 +606,17 @@ def shieldStep (p : Policy) (s : State) (ctx : SensorCtx)
       else
         { s with hQ := hNext, mode := nextMode, cleanStreak := 0 }
     else
-      backupStep p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig true
+      { s with
+        hQ := clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
+        mode := nextMode
+        cleanStreak := 0 }
 
 /-- Total Hybrid Step returning `(nextState, uExecQ)` including fail-safe sensor/state guard! -/
 def shieldStepTotal (p : Policy) (s : State) (ctx : SensorCtx)
     (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal) : State × Int :=
   let stateOk := decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                         s.cleanStreak < p.dwellMax ∧
+                         (s.mode = .backup → countActive s.leases = 0) ∧
                          s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
                          countActive s.leases ≤ p.maxStagedLeases ∧
                          s.leases.length = p.maxStagedLeases)
@@ -612,28 +628,31 @@ def shieldStepTotal (p : Policy) (s : State) (ctx : SensorCtx)
       match s.mode with
       | .backup => p.uBackupQ
       | .active | .leaseStaged =>
-        if continuousCheck p ctx prop then prop.uQ else p.uBackupQ
+        if (!ctx.eProcessTrig) && continuousCheck p ctx prop then prop.uQ else p.uBackupQ
     (s', uExec)
 
-/-- Hard Hybrid Safety, Domain & Exact Slot-Lease Conservation Invariant. -/
+/-- Hard Hybrid Safety, Domain, Dwell-Streak & Exact Slot-Lease Conservation Invariant (v5). -/
 def State.Safe (p : Policy) (initCap : Nat) (s : State) : Prop :=
   0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+  s.cleanStreak < p.dwellMax ∧
+  (s.mode = .backup → countActive s.leases = 0) ∧
   s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
   countActive s.leases ≤ p.maxStagedLeases ∧
   s.leases.length = p.maxStagedLeases ∧
   (s.capMask &&& initCap) = s.capMask
 
-/-- Theorem 6: Backup Step Preserves Domain, Improves Toward C_B, and Clears All Lease Slots. -/
+/-- Theorem 6: Backup Step Preserves Domain, Dwell-Streak, Improves Toward C_B, and Clears All Lease Slots. -/
 theorem backup_step_preserves_and_improves
     (p : Policy) (s : State) (hCurrQ dActualQ : Int) (eAlert isPreempt : Bool)
     (hp : p.Valid) (_hh0 : 0 ≤ hCurrQ) (hd : dActualQ ≤ p.dMaxQ) :
     let s' := backupStep p s hCurrQ dActualQ eAlert isPreempt
     0 ≤ s'.hQ ∧ s'.hQ ≤ DOMAIN_LIMIT ∧
     s'.hQ ≥ clampDomain (hCurrQ + (p.uBackupQ - p.dMaxQ)) ∧
+    s'.cleanStreak < p.dwellMax ∧
     s'.capMask = s.capMask ∧ s'.blastUsed = s.blastUsed ∧
     sumReserved s'.leases = 0 ∧ countActive s'.leases = 0 ∧
     s'.leases.length = s.leases.length := by
-  rcases hp with ⟨_, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, hdwell⟩
   unfold backupStep
   have hnn  : 0 ≤ clampDomain (hCurrQ + p.uBackupQ - dActualQ) := clampDomain_nonneg _
   have hlim : clampDomain (hCurrQ + p.uBackupQ - dActualQ) ≤ DOMAIN_LIMIT := clampDomain_le_limit _
@@ -645,8 +664,10 @@ theorem backup_step_preserves_and_improves
   have hlen : (clearAllLeases s.leases).length = s.leases.length := List.length_map _
   dsimp only
   split
-  · split <;> dsimp only <;> exact ⟨hnn, hlim, hcmp, rfl, rfl, hsum, hcnt, hlen⟩
-  · dsimp only; exact ⟨hnn, hlim, hcmp, rfl, rfl, hsum, hcnt, hlen⟩
+  · split
+    · dsimp only; exact ⟨hnn, hlim, hcmp, by omega, rfl, rfl, hsum, hcnt, hlen⟩
+    · dsimp only; exact ⟨hnn, hlim, hcmp, by omega, rfl, rfl, hsum, hcnt, hlen⟩
+  · dsimp only; exact ⟨hnn, hlim, hcmp, by omega, rfl, rfl, hsum, hcnt, hlen⟩
 
 /-- Theorem 7: `LEASE_STAGED` Actively Blocks Irreversible Commits (while allowing reversible reads). -/
 theorem leaseStaged_blocks_irreversible_commit (p : Policy) (s : State) (ctx : SensorCtx)
@@ -656,9 +677,9 @@ theorem leaseStaged_blocks_irreversible_commit (p : Policy) (s : State) (ctx : S
   unfold discreteCheck
   simp [hMode, hIrr, hOp]
 
-/-- Theorem 8: Lease-Slot TOCTOU & Integrity Theorem (v4):
+/-- Theorem 8: Lease-Slot TOCTOU & Integrity Theorem (v5):
     1. Cross-tool commit/abort is impossible (`sl.toolId ≠ rule.toolId`).
-    2. Path-swap commit/abort is impossible (`sl.canonPath ≠ expectedLeasePath rule prop`).
+    2. Exact path-swap commit/abort is impossible (`sl.canonPath ≠ expectedLeasePath rule prop`).
     3. Cost-mismatch commit/abort is impossible (`sl.reservedCost ≠ effCost rule prop`).
     4. Valid abort strictly restores 100% of `sl.reservedCost` (zero orphan budget freeze). -/
 theorem slot_lease_integrity (p : Policy) (s : State) (ctx : SensorCtx)
@@ -703,7 +724,7 @@ theorem backup_set_forward_invariant
     (p : Policy) (s : State) (hCurrQ dActualQ : Int) (eAlert isPreempt : Bool)
     (hp : p.Valid) (hInCB : hCurrQ ≥ p.hBackupQ) (hd : dActualQ ≤ p.dMaxQ) :
     (backupStep p s hCurrQ dActualQ eAlert isPreempt).hQ ≥ p.hBackupQ := by
-  rcases hp with ⟨_, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
   unfold backupStep
   have hge : clampDomain (hCurrQ + p.uBackupQ - dActualQ) ≥ p.hBackupQ :=
     clampDomain_mono_lower _ p.hBackupQ (by omega) hb0 hbLim
@@ -739,7 +760,7 @@ theorem runBackup_progress (p : Policy) (s : State) (ds : List (Int × Bool))
     have hlen : Int.ofNat (rest.length + 1) = Int.ofNat rest.length + 1 := by
       simp [Int.ofNat_eq_natCast]
     rw [hlen, Int.add_mul, Int.one_mul]
-    rcases hp with ⟨_, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩
+    rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩
     have hlen_nn : 0 ≤ Int.ofNat rest.length := Int.natCast_nonneg rest.length
     have hnonneg : Int.ofNat rest.length * (p.uBackupQ - p.dMaxQ) ≥ 0 :=
       Int.mul_nonneg hlen_nn (by omega)
@@ -775,7 +796,7 @@ theorem dual_clock_backup_reachability (p : Policy) (s : State) (ds : List (Int 
     (hHorizon : Int.ofNat ds.length * (p.uBackupQ - p.dMaxQ) ≥ p.hBackupQ) :
     (runBackup p s ds).hQ ≥ p.hBackupQ := by
   have hprog := runBackup_progress p s ds hp hs0 hds
-  rcases hp with ⟨_, _, _, _, _, _, _, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, _, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
   have hcb : clampDomain (s.hQ + Int.ofNat ds.length * (p.uBackupQ - p.dMaxQ)) ≥ p.hBackupQ :=
     clampDomain_mono_lower _ p.hBackupQ (by omega) hb0 hbLim
   omega
@@ -788,7 +809,7 @@ theorem deadlock_free_recovery (p : Policy) (s : State) (hCurrQ dActualQ : Int)
     let s' := backupStep p s hCurrQ dActualQ false false
     (s.cleanStreak + 1 ≥ p.dwellMax → s'.mode = .active ∧ s'.cleanStreak = 0) ∧
     (s.cleanStreak + 1 < p.dwellMax → s'.mode = .backup ∧ s'.cleanStreak = s.cleanStreak + 1) := by
-  rcases hp with ⟨_, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
   have hge : clampDomain (hCurrQ + p.uBackupQ - dActualQ) ≥ p.hBackupQ :=
     clampDomain_mono_lower _ p.hBackupQ (by omega) hb0 hbLim
   refine ⟨by simp [backupStep], by simp [backupStep], ?_, ?_⟩
@@ -797,125 +818,160 @@ theorem deadlock_free_recovery (p : Policy) (s : State) (hCurrQ dActualQ : Int)
     have hnot : ¬ (p.dwellMax ≤ s.cleanStreak + 1) := by omega
     simp [hge, hnot]
 
-/-- Theorem 12: Single-Step Hybrid Safety, Domain & Exact Lease-Slot Conservation. -/
+/-- Helper: `nextMode` (`if softStage then .leaseStaged else .active`) is never `.backup`. -/
+theorem nextMode_ne_backup (softStage : Bool) :
+    (if softStage then ShieldMode.leaseStaged else ShieldMode.active) ≠ ShieldMode.backup := by
+  cases softStage <;> decide
+
+/-- Theorem 12: Single-Step Hybrid Safety, Domain, Dwell-Streak & Exact Lease-Slot Conservation. -/
 theorem step_preserves_safety (p : Policy) (initCap : Nat) (s : State)
     (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
     (hp : p.Valid) (hs : s.Safe p initCap) (hctx : ctx.Valid p) :
     (shieldStep p s ctx rule canonOk prop).Safe p initCap := by
-  rcases hs with ⟨_, _, hblast, hleases, hlen, hcap⟩
+  have hdwell : 1 ≤ p.dwellMax := hp.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have hnmNe : (if ctx.softStage then ShieldMode.leaseStaged else ShieldMode.active) ≠ .backup :=
+    nextMode_ne_backup ctx.softStage
+  rcases hs with ⟨_, _, _, _, hblast, hleases, hlen, hcap⟩
   rcases hctx with ⟨hm0, _, _, _, _, hdEnv, hdMax, _, _, _, _⟩
   unfold shieldStep
   cases hmode : s.mode with
   | backup =>
     have hb := backup_step_preserves_and_improves p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig false hp hm0 hdMax
     dsimp only at hb
-    exact ⟨hb.1, hb.2.1, by rw [hb.2.2.2.2.1, hb.2.2.2.2.2.1]; omega,
-           by rw [hb.2.2.2.2.2.2.1]; omega, by rw [hb.2.2.2.2.2.2.2]; exact hlen,
-           by rw [hb.2.2.2.1]; exact hcap⟩
+    exact ⟨hb.1, hb.2.1, hb.2.2.2.1, fun _ => hb.2.2.2.2.2.2.2.1,
+           by rw [hb.2.2.2.2.2.1, hb.2.2.2.2.2.2.1]; omega,
+           by rw [hb.2.2.2.2.2.2.2.1]; omega,
+           by rw [hb.2.2.2.2.2.2.2.2]; exact hlen,
+           by rw [hb.2.2.2.2.1]; exact hcap⟩
   | active | leaseStaged =>
-    by_cases hcont : continuousCheck p ctx prop = true
-    · simp only [hcont, ↓reduceIte]
-      have hhNext0 : 0 ≤ clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) := clampDomain_nonneg _
-      have hhNextLim : clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) ≤ DOMAIN_LIMIT := clampDomain_le_limit _
-      by_cases hdisc : discreteCheck p s ctx rule canonOk prop = true
-      · simp only [hdisc, ↓reduceIte]
-        have hdisc' := hdisc
-        unfold discreteCheck at hdisc'
-        simp only [Bool.and_eq_true, capSubset_true_iff] at hdisc'
-        rcases hdisc' with ⟨⟨⟨_, hAtten⟩, _⟩, hOpOk⟩
-        have hcap' : (prop.attenCapMask &&& initCap) = prop.attenCapMask :=
-          capSubset_trans prop.attenCapMask s.capMask initCap hAtten hcap
-        unfold State.Safe
-        cases hop : prop.op with
-        | commit =>
-          simp only [hop] at hOpOk ⊢
-          cases hirr : rule.isIrreversible with
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
-            split
-            · exact ⟨hhNext0, hhNextLim, by rw [sumReserved_clearAll]; omega,
-                     by rw [countActive_clearAll]; omega, by rw [clearAllLeases_length]; exact hlen, hcap'⟩
-            · exact ⟨hhNext0, hhNextLim, hblast, hleases, hlen, hcap'⟩
-          | true =>
-            rw [hirr] at hOpOk
-            simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at hOpOk
-            rcases hOpOk with ⟨_, hbud⟩
-            by_cases hnar : (prop.attenCapMask != s.capMask) = true
-            · simp only [↓reduceIte, hnar]
-              exact ⟨hhNext0, hhNextLim, by rw [sumReserved_clearAll]; omega,
-                     by rw [countActive_clearAll]; omega, by rw [clearAllLeases_length]; exact hlen, hcap'⟩
-            · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by omega, hleases, hlen, hcap'⟩
-        | stageLease =>
-          simp only [hop] at hOpOk ⊢
-          cases hget : s.leases[prop.leaseId]? with
-          | none => simp [hget] at hOpOk
-          | some sl =>
-            simp only [hget, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hOpOk
-            rcases hOpOk with ⟨⟨⟨_, hslOff⟩, _⟩, ⟨_, hcntOk, hbudOk⟩⟩
-            let v : LeaseSlot := { active := true, toolId := rule.toolId, reservedCost := effCost rule prop, canonPath := expectedLeasePath rule prop }
-            have hsumEq := sumReserved_setSlot s.leases prop.leaseId sl v hget
-            have hcntEq := countActive_setSlot s.leases prop.leaseId sl v hget
-            have hlenEq := setSlot_length s.leases prop.leaseId v
-            have holdR : slotReserved sl = 0 := by simp [slotReserved, hslOff]
-            have hnewR : slotReserved v = effCost rule prop := by simp [slotReserved, v]
-            have holdC : (if sl.active then 1 else 0) = 0 := by simp [hslOff]
-            have hnewC : (if v.active then 1 else 0) = 1 := by simp [v]
-            dsimp only [v] at hsumEq hcntEq hnewR hnewC
-            by_cases hnar : (prop.attenCapMask != s.capMask) = true
-            · simp only [hnar, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by rw [sumReserved_clearAll]; omega,
-                     by rw [countActive_clearAll]; omega, by rw [clearAllLeases_length, hlenEq]; exact hlen, hcap'⟩
-            · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by omega, by omega, by rw [hlenEq]; exact hlen, hcap'⟩
-        | commitLease =>
-          simp only [hop] at hOpOk ⊢
-          cases hget : s.leases[prop.leaseId]? with
-          | none => simp [hget] at hOpOk
-          | some sl =>
-            simp only [hget, Bool.and_eq_true] at hOpOk
-            have hslOn : sl.active = true := hOpOk.1.1.1.2
-            have hsumEq := sumReserved_setSlot s.leases prop.leaseId sl emptySlot hget
-            have hcntEq := countActive_setSlot s.leases prop.leaseId sl emptySlot hget
-            have hlenEq := setSlot_length s.leases prop.leaseId emptySlot
-            have holdR : slotReserved sl = sl.reservedCost := by simp [slotReserved, hslOn]
-            have hnewR : slotReserved emptySlot = 0 := by simp [slotReserved, emptySlot]
-            have holdC : (if sl.active then 1 else 0) = 1 := by simp [hslOn]
-            have hnewC : (if emptySlot.active then 1 else 0) = 0 := by simp [emptySlot]
-            by_cases hnar : (prop.attenCapMask != s.capMask) = true
-            · simp only [hnar, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by rw [sumReserved_clearAll]; omega,
-                     by rw [countActive_clearAll]; omega, by rw [clearAllLeases_length, hlenEq]; exact hlen, hcap'⟩
-            · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by omega, by omega, by rw [hlenEq]; exact hlen, hcap'⟩
-        | abortLease =>
-          simp only [hop] at hOpOk ⊢
-          cases hget : s.leases[prop.leaseId]? with
-          | none => simp [hget] at hOpOk
-          | some sl =>
-            simp only [hget, Bool.and_eq_true] at hOpOk
-            have hslOn : sl.active = true := hOpOk.1.1.1
-            have hsumEq := sumReserved_setSlot s.leases prop.leaseId sl emptySlot hget
-            have hcntEq := countActive_setSlot s.leases prop.leaseId sl emptySlot hget
-            have hlenEq := setSlot_length s.leases prop.leaseId emptySlot
-            have holdR : slotReserved sl = sl.reservedCost := by simp [slotReserved, hslOn]
-            have hnewR : slotReserved emptySlot = 0 := by simp [slotReserved, emptySlot]
-            have holdC : (if sl.active then 1 else 0) = 1 := by simp [hslOn]
-            have hnewC : (if emptySlot.active then 1 else 0) = 0 := by simp [emptySlot]
-            by_cases hnar : (prop.attenCapMask != s.capMask) = true
-            · simp only [hnar, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by rw [sumReserved_clearAll]; omega,
-                     by rw [countActive_clearAll]; omega, by rw [clearAllLeases_length, hlenEq]; exact hlen, hcap'⟩
-            · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
-              exact ⟨hhNext0, hhNextLim, by omega, by omega, by rw [hlenEq]; exact hlen, hcap'⟩
-      · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨hhNext0, hhNextLim, hblast, hleases, hlen, hcap⟩
-    · simp only [hcont, Bool.false_eq_true, ↓reduceIte]
-      have hb := backup_step_preserves_and_improves p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig true hp hm0 hdMax
+    dsimp only
+    by_cases hetrig : ctx.eProcessTrig = true
+    · simp only [hetrig, ↓reduceIte]
+      have hb := backup_step_preserves_and_improves p s ctx.hMeasQ ctx.dActualQ true true hp hm0 hdMax
       dsimp only at hb
-      exact ⟨hb.1, hb.2.1, by rw [hb.2.2.2.2.1, hb.2.2.2.2.2.1]; omega,
-             by rw [hb.2.2.2.2.2.2.1]; omega, by rw [hb.2.2.2.2.2.2.2]; exact hlen,
-             by rw [hb.2.2.2.1]; exact hcap⟩
+      exact ⟨hb.1, hb.2.1, hb.2.2.2.1, fun _ => hb.2.2.2.2.2.2.2.1,
+             by rw [hb.2.2.2.2.2.1, hb.2.2.2.2.2.2.1]; omega,
+             by rw [hb.2.2.2.2.2.2.2.1]; omega,
+             by rw [hb.2.2.2.2.2.2.2.2]; exact hlen,
+             by rw [hb.2.2.2.2.1]; exact hcap⟩
+    · simp only [hetrig, Bool.false_eq_true, ↓reduceIte]
+      by_cases hcont : continuousCheck p ctx prop = true
+      · simp only [hcont, ↓reduceIte]
+        have hhNext0 : 0 ≤ clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) := clampDomain_nonneg _
+        have hhNextLim : clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) ≤ DOMAIN_LIMIT := clampDomain_le_limit _
+        by_cases hdisc : discreteCheck p s ctx rule canonOk prop = true
+        · simp only [hdisc, ↓reduceIte]
+          have hdisc' := hdisc
+          unfold discreteCheck at hdisc'
+          simp only [Bool.and_eq_true, capSubset_true_iff] at hdisc'
+          rcases hdisc' with ⟨⟨⟨_, hAtten⟩, _⟩, hOpOk⟩
+          have hcap' : (prop.attenCapMask &&& initCap) = prop.attenCapMask :=
+            capSubset_trans prop.attenCapMask s.capMask initCap hAtten hcap
+          unfold State.Safe
+          cases hop : prop.op with
+          | commit =>
+            simp only [hop] at hOpOk ⊢
+            cases hirr : rule.isIrreversible with
+            | false =>
+              simp only [Bool.false_eq_true, ↓reduceIte]
+              by_cases hnar : (prop.attenCapMask != s.capMask) = true
+              · simp only [hnar, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by rw [sumReserved_clearAll]; omega,
+                       by rw [countActive_clearAll]; omega,
+                       by rw [clearAllLeases_length]; exact hlen, hcap'⟩
+              · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       hblast, hleases, hlen, hcap'⟩
+            | true =>
+              rw [hirr] at hOpOk
+              simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Bool.and_eq_true, decide_eq_true_eq] at hOpOk
+              rcases hOpOk with ⟨_, hbud⟩
+              by_cases hnar : (prop.attenCapMask != s.capMask) = true
+              · simp only [↓reduceIte, hnar]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by rw [sumReserved_clearAll]; omega,
+                       by rw [countActive_clearAll]; omega,
+                       by rw [clearAllLeases_length]; exact hlen, hcap'⟩
+              · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by omega, hleases, hlen, hcap'⟩
+          | stageLease =>
+            simp only [hop] at hOpOk ⊢
+            cases hget : s.leases[prop.leaseId]? with
+            | none => simp [hget] at hOpOk
+            | some sl =>
+              simp only [hget, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, decide_eq_true_eq] at hOpOk
+              rcases hOpOk with ⟨⟨⟨_, hslOff⟩, _⟩, ⟨_, hcntOk, hbudOk⟩⟩
+              let v : LeaseSlot := { active := true, toolId := rule.toolId, reservedCost := effCost rule prop, canonPath := expectedLeasePath rule prop }
+              have hsumEq := sumReserved_setSlot s.leases prop.leaseId sl v hget
+              have hcntEq := countActive_setSlot s.leases prop.leaseId sl v hget
+              have hlenEq := setSlot_length s.leases prop.leaseId v
+              have holdR : slotReserved sl = 0 := by simp [slotReserved, hslOff]
+              have hnewR : slotReserved v = effCost rule prop := by simp [slotReserved, v]
+              have holdC : (if sl.active then 1 else 0) = 0 := by simp [hslOff]
+              have hnewC : (if v.active then 1 else 0) = 1 := by simp [v]
+              dsimp only [v] at hsumEq hcntEq hnewR hnewC
+              by_cases hnar : (prop.attenCapMask != s.capMask) = true
+              · simp only [hnar, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by rw [sumReserved_clearAll]; omega,
+                       by rw [countActive_clearAll]; omega,
+                       by rw [clearAllLeases_length, hlenEq]; exact hlen, hcap'⟩
+              · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by omega, by omega, by rw [hlenEq]; exact hlen, hcap'⟩
+          | commitLease =>
+            simp only [hop] at hOpOk ⊢
+            cases hget : s.leases[prop.leaseId]? with
+            | none => simp [hget] at hOpOk
+            | some sl =>
+              simp only [hget, Bool.and_eq_true] at hOpOk
+              have hslOn : sl.active = true := hOpOk.1.1.1.2
+              have hsumEq := sumReserved_setSlot s.leases prop.leaseId sl emptySlot hget
+              have hcntEq := countActive_setSlot s.leases prop.leaseId sl emptySlot hget
+              have hlenEq := setSlot_length s.leases prop.leaseId emptySlot
+              have holdR : slotReserved sl = sl.reservedCost := by simp [slotReserved, hslOn]
+              have hnewR : slotReserved emptySlot = 0 := by simp [slotReserved, emptySlot]
+              have holdC : (if sl.active then 1 else 0) = 1 := by simp [hslOn]
+              have hnewC : (if emptySlot.active then 1 else 0) = 0 := by simp [emptySlot]
+              by_cases hnar : (prop.attenCapMask != s.capMask) = true
+              · simp only [hnar, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by rw [sumReserved_clearAll]; omega,
+                       by rw [countActive_clearAll]; omega,
+                       by rw [clearAllLeases_length, hlenEq]; exact hlen, hcap'⟩
+              · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by omega, by omega, by rw [hlenEq]; exact hlen, hcap'⟩
+          | abortLease =>
+            simp only [hop] at hOpOk ⊢
+            cases hget : s.leases[prop.leaseId]? with
+            | none => simp [hget] at hOpOk
+            | some sl =>
+              simp only [hget, Bool.and_eq_true] at hOpOk
+              have hslOn : sl.active = true := hOpOk.1.1.1
+              have hsumEq := sumReserved_setSlot s.leases prop.leaseId sl emptySlot hget
+              have hcntEq := countActive_setSlot s.leases prop.leaseId sl emptySlot hget
+              have hlenEq := setSlot_length s.leases prop.leaseId emptySlot
+              have holdR : slotReserved sl = sl.reservedCost := by simp [slotReserved, hslOn]
+              have hnewR : slotReserved emptySlot = 0 := by simp [slotReserved, emptySlot]
+              have holdC : (if sl.active then 1 else 0) = 1 := by simp [hslOn]
+              have hnewC : (if emptySlot.active then 1 else 0) = 0 := by simp [emptySlot]
+              by_cases hnar : (prop.attenCapMask != s.capMask) = true
+              · simp only [hnar, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by rw [sumReserved_clearAll]; omega,
+                       by rw [countActive_clearAll]; omega,
+                       by rw [clearAllLeases_length, hlenEq]; exact hlen, hcap'⟩
+              · simp only [hnar, Bool.false_eq_true, ↓reduceIte]
+                exact ⟨hhNext0, hhNextLim, by omega, fun h => False.elim (hnmNe h),
+                       by omega, by omega, by rw [hlenEq]; exact hlen, hcap'⟩
+        · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]
+          exact ⟨hhNext0, hhNextLim, by dsimp only; omega, fun h => False.elim (hnmNe h), hblast, hleases, hlen, hcap⟩
+      · simp only [hcont, Bool.false_eq_true, ↓reduceIte]
+        exact ⟨clampDomain_nonneg _, clampDomain_le_limit _, by dsimp only; omega, fun h => False.elim (hnmNe h),
+               hblast, hleases, hlen, hcap⟩
 
 /-- Coupled Real-Plant State Step (arbitrary rational denominator K > 0). -/
 def realStep (p : Policy) (s : State) (ctx : SensorCtx) (prop : UntrustedProposal)
@@ -923,15 +979,16 @@ def realStep (p : Policy) (s : State) (ctx : SensorCtx) (prop : UntrustedProposa
   match s.mode with
   | .backup => Hn + UnBackup - Dn
   | .active | .leaseStaged =>
-    if continuousCheck p ctx prop then Hn + UnProp - Dn else Hn + UnBackup - Dn
+    if (!ctx.eProcessTrig) && continuousCheck p ctx prop then Hn + UnProp - Dn else Hn + UnBackup - Dn
 
-/-- Theorem 13: MASTER COMPOSED REAL-PLANT SAFETY THEOREM (Directly Composes Theorems 2 & 3!).
-    Anchored to sensor-measured `ctx.hMeasQ` (`ctx.hMeasQ * K ≤ Hn * SCALE`) and actuator-bounded
-    `p.uMinQ ≤ prop.uQ ≤ p.uMaxQ`. -/
+/-- Theorem 13: MASTER COMPOSED REAL-PLANT SAFETY & 1-STEP JUMP-MARGIN THEOREM (v5).
+    Directly composes Theorems 2 & 3, anchored to sensor-measured `ctx.hMeasQ`, actuator limits
+    `[uMinQ, uMaxQ]`, AND proves that for any unannounced jump `Djump` covered by `p.dJumpQ`,
+    `Hn + UnProp - Djump ≥ 0` holds unconditionally! -/
 theorem coupled_real_plant_step_safe
     (p : Policy) (initCap : Nat) (s : State) (ctx : SensorCtx)
     (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
-    (K Hn An UnBackup UnProp Dn x1 x2 : Int)
+    (K Hn An UnBackup UnProp Dn Djump x1 x2 : Int)
     (hK : K > 0) (hp : p.Valid) (hs : s.Safe p initCap) (hctx : ctx.Valid p)
     (hInv : ctx.hMeasQ * K ≤ Hn * SCALE)
     (hAn  : p.alphaLoQ * K ≤ An * SCALE)
@@ -939,20 +996,22 @@ theorem coupled_real_plant_step_safe
     (huB  : p.uBackupQ * K ≤ UnBackup * SCALE)
     (hdA  : ctx.dActualQ * K ≥ Dn * SCALE)
     (hdE  : ctx.dEnvQ * K ≥ Dn * SCALE)
+    (hdJ  : p.dJumpQ * K ≥ Djump * SCALE)
     (hx1  : 0 ≤ x1 ∧ x1 ≤ ctx.x1Hi)
     (hx2  : 0 ≤ x2 ∧ x2 ≤ ctx.x2Hi) :
     let s'  := shieldStep p s ctx rule canonOk prop
     let Hn' := realStep p s ctx prop Hn UnBackup UnProp Dn
     Hn' ≥ 0 ∧
     s'.hQ * K ≤ Hn' * SCALE ∧
-    (s.mode ≠ .backup ∧ continuousCheck p ctx prop = true →
+    (s.mode ≠ .backup ∧ ctx.eProcessTrig = false ∧ continuousCheck p ctx prop = true →
       p.uMinQ ≤ prop.uQ ∧ prop.uQ ≤ p.uMaxQ ∧
+      Hn + UnProp - Djump ≥ 0 ∧
       K * Hn' ≥ K * Hn - An * Hn ∧ p.a1 * x1 + p.a2 * x2 < p.bSafe) := by
   have hs' := step_preserves_safety p initCap s ctx rule canonOk prop hp hs hctx
   have hS : (0 : Int) < SCALE := scale_pos
   rcases hctx with ⟨hm0, _, _, _, _, hdEnv, hdMax, _, _, _, _⟩
   have hbk_nn : 0 ≤ ctx.hMeasQ + p.uBackupQ - ctx.dActualQ := by
-    rcases hp with ⟨_, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩; omega
+    rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩; omega
   have hLink : (shieldStep p s ctx rule canonOk prop).hQ * K ≤
                (realStep p s ctx prop Hn UnBackup UnProp Dn) * SCALE := by
     unfold shieldStep realStep
@@ -972,40 +1031,52 @@ theorem coupled_real_plant_step_safe
       omega
     | active | leaseStaged =>
       dsimp only
-      by_cases hcont : continuousCheck p ctx prop = true
-      · simp only [hcont, ↓reduceIte]
-        have hcont' := hcont
-        unfold continuousCheck at hcont'
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcont'
-        rcases hcont' with ⟨⟨⟨_, ⟨hNextLo, _⟩⟩, _⟩, _⟩
-        have hact_nn : 0 ≤ ctx.hMeasQ + prop.uQ - ctx.dActualQ := by omega
-        have hcl : clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) ≤ ctx.hMeasQ + prop.uQ - ctx.dActualQ :=
-          clampDomain_le_self_of_nonneg _ hact_nn
-        have h1 : clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) * K ≤
-                  (ctx.hMeasQ + prop.uQ - ctx.dActualQ) * K :=
-          Int.mul_le_mul_of_nonneg_right hcl (by omega)
-        rw [Int.sub_mul, Int.add_mul] at h1
-        rw [Int.sub_mul, Int.add_mul]
-        by_cases hdisc : discreteCheck p s ctx rule canonOk prop = true
-        · simp only [hdisc, ↓reduceIte]
-          cases prop.op with
-          | commit => cases rule.isIrreversible <;> omega
-          | stageLease => omega
-          | commitLease => cases s.leases[prop.leaseId]? <;> omega
-          | abortLease => omega
-        · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]; omega
-      · simp only [hcont, Bool.false_eq_true, ↓reduceIte]
-        have hcl : (backupStep p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig true).hQ ≤
+      by_cases hetrig : ctx.eProcessTrig = true
+      · simp only [hetrig, ↓reduceIte, Bool.not_true, Bool.false_and, Bool.false_eq_true]
+        have hcl : (backupStep p s ctx.hMeasQ ctx.dActualQ true true).hQ ≤
                    ctx.hMeasQ + p.uBackupQ - ctx.dActualQ := by
           unfold backupStep; dsimp only; split
           · split <;> exact clampDomain_le_self_of_nonneg _ hbk_nn
           · exact clampDomain_le_self_of_nonneg _ hbk_nn
-        have h1 : (backupStep p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig true).hQ * K ≤
+        have h1 : (backupStep p s ctx.hMeasQ ctx.dActualQ true true).hQ * K ≤
                   (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ) * K :=
           Int.mul_le_mul_of_nonneg_right hcl (by omega)
         rw [Int.sub_mul, Int.add_mul] at h1
         rw [Int.sub_mul, Int.add_mul]
         omega
+      · simp only [hetrig, Bool.false_eq_true, ↓reduceIte, Bool.not_false, Bool.true_and]
+        by_cases hcont : continuousCheck p ctx prop = true
+        · simp only [hcont, ↓reduceIte]
+          have hcont' := hcont
+          unfold continuousCheck at hcont'
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hcont'
+          rcases hcont' with ⟨⟨⟨_, _⟩, ⟨hNextLo, _, _⟩⟩, _⟩
+          have hact_nn : 0 ≤ ctx.hMeasQ + prop.uQ - ctx.dActualQ := by omega
+          have hcl : clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) ≤ ctx.hMeasQ + prop.uQ - ctx.dActualQ :=
+            clampDomain_le_self_of_nonneg _ hact_nn
+          have h1 : clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ) * K ≤
+                    (ctx.hMeasQ + prop.uQ - ctx.dActualQ) * K :=
+            Int.mul_le_mul_of_nonneg_right hcl (by omega)
+          rw [Int.sub_mul, Int.add_mul] at h1
+          rw [Int.sub_mul, Int.add_mul]
+          by_cases hdisc : discreteCheck p s ctx rule canonOk prop = true
+          · simp only [hdisc, ↓reduceIte]
+            cases prop.op with
+            | commit => cases rule.isIrreversible <;> omega
+            | stageLease => omega
+            | commitLease => cases s.leases[prop.leaseId]? <;> omega
+            | abortLease => omega
+          · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]; omega
+        · simp only [hcont, Bool.false_eq_true, ↓reduceIte]
+          have hcl : clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ) ≤
+                     ctx.hMeasQ + p.uBackupQ - ctx.dActualQ :=
+            clampDomain_le_self_of_nonneg _ hbk_nn
+          have h1 : clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ) * K ≤
+                    (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ) * K :=
+            Int.mul_le_mul_of_nonneg_right hcl (by omega)
+          rw [Int.sub_mul, Int.add_mul] at h1
+          rw [Int.sub_mul, Int.add_mul]
+          omega
   have hh'0 : 0 ≤ (shieldStep p s ctx rule canonOk prop).hQ := hs'.1
   have hscaled : 0 ≤ (realStep p s ctx prop Hn UnBackup UnProp Dn) * SCALE := by
     have h0 : 0 ≤ (shieldStep p s ctx rule canonOk prop).hQ * K := Int.mul_nonneg hh'0 (by omega)
@@ -1017,25 +1088,34 @@ theorem coupled_real_plant_step_safe
         Int.mul_neg_of_neg_of_pos (by omega) hS
       omega
   refine ⟨hHn'0, hLink, ?_⟩
-  intro ⟨hneBk, hCont⟩
+  intro ⟨hneBk, heFalse, hCont⟩
   have hCont' := hCont
   unfold continuousCheck at hCont'
   simp only [Bool.and_eq_true, decide_eq_true_eq] at hCont'
-  rcases hCont' with ⟨⟨⟨⟨_, _, huMin, huMax, _, _⟩, ⟨hSafeQ, hCbfQ⟩⟩, ⟨hL0, _, _, _, _, _, hL1, hL2, hCert⟩⟩, _⟩
+  rcases hCont' with ⟨⟨⟨_, ⟨_, _, huMin, huMax, _, _⟩⟩, ⟨hSafeQ, hJumpQ, hCbfQ⟩⟩, ⟨hL0, _, _, _, _, _, hL1, hL2, hCert⟩⟩
   have hRat := q32_cbf_rational_soundness K Hn UnProp Dn An ctx.hMeasQ prop.uQ ctx.dEnvQ p.alphaLoQ
     hK hm0 hInv huP hdE hp.1 hAn hSafeQ hCbfQ
+  have hJumpReal : Hn + UnProp - Djump ≥ 0 := by
+    have hprop : (Hn + UnProp - Djump) * SCALE ≥ (ctx.hMeasQ + prop.uQ - p.dJumpQ) * K := by
+      rw [Int.sub_mul, Int.add_mul, Int.sub_mul, Int.add_mul]
+      omega
+    have h0 : 0 ≤ (ctx.hMeasQ + prop.uQ - p.dJumpQ) * K := Int.mul_nonneg hJumpQ (by omega)
+    by_cases hg : Hn + UnProp - Djump ≥ 0
+    · exact hg
+    · have hneg : (Hn + UnProp - Djump) * SCALE < 0 := Int.mul_neg_of_neg_of_pos (by omega) hS
+      omega
   have hFk := farkas_2d_polytope_sound x1 x2 ctx.x1Hi ctx.x2Hi p.a1 p.a2 p.bSafe
     prop.farkasLam0 prop.farkasLam1 prop.farkasLam2
     hx1.1 hx1.2 hx2.1 hx2.2
-    hp.2.2.2.2.2.2.2.2.2.2.2.1 hp.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hL0 hL1 hL2 hCert
+    hp.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hp.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1 hL0 hL1 hL2 hCert
   have hRealEq : realStep p s ctx prop Hn UnBackup UnProp Dn = Hn + UnProp - Dn := by
     unfold realStep
     cases hm : s.mode with
     | backup => exact False.elim (hneBk hm)
-    | active => simp [hCont]
-    | leaseStaged => simp [hCont]
+    | active => simp [heFalse, hCont]
+    | leaseStaged => simp [heFalse, hCont]
   rw [hRealEq]
-  exact ⟨huMin, huMax, hRat.2.2, hFk⟩
+  exact ⟨huMin, huMax, hJumpReal, hRat.2.2, hFk⟩
 
 /-- Multi-step execution over arbitrary untrusted AI proposal traces. -/
 def runTrace (p : Policy) (s : State) :
@@ -1090,13 +1170,14 @@ theorem mixture_martingale_weight_conservation (M R w : Int) :
     (M + w) + (R - w) = M + R := by
   omega
 
-/-- Theorem 17: Fail-Safe Backup Guarantee on Out-of-Envelope Sensor OR Negative State (v4).
+/-- Theorem 17: Fail-Safe Backup Guarantee on Out-of-Envelope Sensor OR Invalid State (v5).
     Whenever `sensorValidBool p ctx = false` (including `dActualQ > dEnvQ` or `hMeasQ < 0`)
-    OR `s.hQ < 0`, `shieldStepTotal` ALWAYS enters `.backup`, outputs `uExecQ = p.uBackupQ`,
-    resets `cleanStreak = 0`, clears all active leases, and maintains `0 ≤ hQ ≤ DOMAIN_LIMIT`. -/
+    OR `s.hQ < 0` OR `s.cleanStreak ≥ p.dwellMax`, `shieldStepTotal` ALWAYS enters `.backup`,
+    outputs `uExecQ = p.uBackupQ`, resets `cleanStreak = 0`, clears all active leases,
+    and maintains `0 ≤ hQ ≤ DOMAIN_LIMIT`. -/
 theorem failsafe_backup_on_invalid_sensor_or_state
     (p : Policy) (s : State) (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
-    (hBad : sensorValidBool p ctx = false ∨ s.hQ < 0) :
+    (hBad : sensorValidBool p ctx = false ∨ s.hQ < 0 ∨ s.cleanStreak ≥ p.dwellMax) :
     let res := shieldStepTotal p s ctx rule canonOk prop
     res.1.mode = .backup ∧
     res.1.cleanStreak = 0 ∧
@@ -1105,12 +1186,23 @@ theorem failsafe_backup_on_invalid_sensor_or_state
     0 ≤ res.1.hQ ∧ res.1.hQ ≤ DOMAIN_LIMIT ∧
     res.2 = p.uBackupQ := by
   have hCond : (!sensorValidBool p ctx || !decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                s.cleanStreak < p.dwellMax ∧
+                (s.mode = .backup → countActive s.leases = 0) ∧
                 s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
                 countActive s.leases ≤ p.maxStagedLeases ∧
                 s.leases.length = p.maxStagedLeases)) = true := by
-    rcases hBad with hSens | hNeg
+    rcases hBad with hSens | hNeg | hStreak
     · simp [hSens]
     · have hNot : ¬ (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                     s.cleanStreak < p.dwellMax ∧
+                     (s.mode = .backup → countActive s.leases = 0) ∧
+                     s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
+                     countActive s.leases ≤ p.maxStagedLeases ∧
+                     s.leases.length = p.maxStagedLeases) := by omega
+      simp [hNot]
+    · have hNot : ¬ (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                     s.cleanStreak < p.dwellMax ∧
+                     (s.mode = .backup → countActive s.leases = 0) ∧
                      s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
                      countActive s.leases ≤ p.maxStagedLeases ∧
                      s.leases.length = p.maxStagedLeases) := by omega
@@ -1135,6 +1227,29 @@ theorem failsafe_backup_on_invalid_sensor_or_state
         · unfold DOMAIN_LIMIT; omega
         · exact clampDomain_le_limit _
 
+/-- Theorem 18: Anti-Starvation Non-Lockout Guarantee (v5 — Closes `FLAG_5_STARVATION_DOS`).
+    When the shield is NOT in `.backup` and the trusted shift guard has NOT fired
+    (`ctx.eProcessTrig = false`), NO untrusted proposal (even malformed `uQ`, zero Farkas duals,
+    or invalid discrete arguments) can drive the shield into `.backup` lockout! -/
+theorem malformed_proposal_no_backup_lockout
+    (p : Policy) (s : State) (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
+    (hNotBk : s.mode ≠ .backup) (hNoShift : ctx.eProcessTrig = false) :
+    let s' := shieldStep p s ctx rule canonOk prop
+    s'.mode = (if ctx.softStage then ShieldMode.leaseStaged else ShieldMode.active) ∧
+    s'.mode ≠ ShieldMode.backup := by
+  have hnm := nextMode_ne_backup ctx.softStage
+  unfold shieldStep
+  cases hm : s.mode with
+  | backup => exact False.elim (hNotBk hm)
+  | active | leaseStaged =>
+    simp only [hNoShift, Bool.false_eq_true, ↓reduceIte]
+    by_cases hcont : continuousCheck p ctx prop = true
+    · simp only [hcont, ↓reduceIte]
+      by_cases hdisc : discreteCheck p s ctx rule canonOk prop = true
+      · simp only [hdisc, ↓reduceIte]; exact ⟨trivial, hnm⟩
+      · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]; exact ⟨trivial, hnm⟩
+    · simp only [hcont, Bool.false_eq_true, ↓reduceIte]; exact ⟨trivial, hnm⟩
+
 end SimplexBarrierPCC
 
 -- Axiom audit: strictly standard Lean axioms only (0 sorry, 0 native_decide, 0 custom axioms)
@@ -1155,3 +1270,4 @@ end SimplexBarrierPCC
 #print axioms SimplexBarrierPCC.latency_drift_recurrence_bound
 #print axioms SimplexBarrierPCC.mixture_martingale_weight_conservation
 #print axioms SimplexBarrierPCC.failsafe_backup_on_invalid_sensor_or_state
+#print axioms SimplexBarrierPCC.malformed_proposal_no_backup_lockout

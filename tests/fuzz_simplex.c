@@ -1,13 +1,13 @@
 /*
- * SimplexBarrier-PCC v4 — Hardened Clang libFuzzer Harness (ASan + UBSan)
+ * SimplexBarrier-PCC v5 — Hardened Clang libFuzzer Harness (ASan + UBSan)
  * =======================================================================
- * Fixes signed left-shift UB in `read_i64_dom` (accumulates strictly in `uint64_t`),
- * and fuzzes full path lengths 1..255 + stateful multi-step trajectories including:
- *   - Corrupt `st.mode` values (0..255)
- *   - Out-of-envelope disturbances (`d_actual_q > d_env_q` and `d_actual_q > d_max_q`)
- *   - Negative `st.h_q` and negative `ctx.h_meas_q`
- *   - Unbounded `u_q = 2^60` actuator inflation attempts
- *   - Lease-swap TOCTOU attempts (switching paths `/safe/a.txt` <-> `/safe/other.db` & cost)
+ * Fuzzes full path lengths 1..255 + stateful multi-step trajectories including:
+ *   - Prefix normalization (`/SAFE/...` -> `/safe/...` under ci=true)
+ *   - Exact byte-for-byte lease path binding (blocks `/safe/a.txt` <-> `/safe/A.TXT` swaps)
+ *   - Non-starvation anti-DoS guarantee (malformed proposals with !e_process_trig NEVER enter BACKUP)
+ *   - First-class integer jump margin `d_jump_q` (`0` or `d_max_q`)
+ *   - Corrupt `st.mode` (0..255), `clean_streak >= dwell_max`, negative `h_q`/`h_meas_q`,
+ *     out-of-envelope `d_actual_q > d_env_q` / `d_max_q`, and `u_q = 2^60`
  */
 
 #include <assert.h>
@@ -51,7 +51,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     bool ok = sb_galois_canonicalize((const char *)(data + 1u), plen, aliases, n_aliases, "/safe/", ci, out, sizeof(out));
     if (ok) {
         size_t olen = strlen(out);
-        assert(olen > 6u && sb_str_eq_ci(out, "/safe/", 6u, ci));
+        /* Exact canonical prefix "/safe/" MUST ALWAYS hold even when ci=true (H1 fix)! */
+        assert(olen > 6u && memcmp(out, "/safe/", 6u) == 0);
         assert(strstr(out, "/../") == NULL);
         assert(!(olen >= 3u && memcmp(out + olen - 3u, "/..", 3u) == 0));
         assert(strchr(out, '%') == NULL && strchr(out, '\\') == NULL && strchr(out, ':') == NULL);
@@ -70,9 +71,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         { .tool_id = 2u, .req_cap = 0x02ULL, .min_cost = 50u, .is_irreversible = true,  .requires_path = true }
     };
     int64_t u_bk = ((data[0] & 2u) != 0u) ? SB_DOMAIN_LIMIT_Q32 : SB_SCALE_Q32;
+    int64_t d_max = SB_SCALE_Q32 / 2;
+    int64_t d_jmp = ((data[0] & 8u) != 0u) ? d_max : 0;
     sb_policy_t pol = {
         .alpha_lo_q        = SB_SCALE_Q32 / 4,
-        .d_max_q           = SB_SCALE_Q32 / 2,
+        .d_max_q           = d_max,
+        .d_jump_q          = d_jmp,
         .u_min_q           = -SB_SCALE_Q32,
         .u_max_q           = (u_bk > 2 * SB_SCALE_Q32) ? u_bk : (2 * SB_SCALE_Q32),
         .u_backup_q        = u_bk,
@@ -97,7 +101,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     sb_state_init(&st, ((data[0] & 4u) != 0u) ? (SB_DOMAIN_LIMIT_Q32 - 1000) : SB_SCALE_Q32, init_cap);
 
     const char *path_choices[4] = {
-        "/safe/a.txt", "/safe/other.db", "/safe/ok.json", "/safe/link1"
+        "/safe/a.txt", "/safe/A.TXT", "/safe/other.db", "/SAFE/ok.json"
     };
 
     size_t pos = 1u;
@@ -111,25 +115,23 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         } else if (d_sel == 1u) {
             d_act = -((int64_t)data[pos + 10u] * SB_SCALE_Q32);
         } else if (d_sel == 2u) {
-            /* Deliberately inject d_actual_q > d_env_q (Claude Bug #2) */
             d_act = d_env + (int64_t)data[pos + 10u] * (SB_SCALE_Q32 / 16) + 1;
         } else {
-            /* Deliberately inject d_actual_q > d_max_q */
             d_act = pol.d_max_q + (int64_t)data[pos + 10u] * SB_SCALE_Q32 + 1;
         }
 
         int64_t h_meas = st.h_q;
         if ((data[pos + 23u] & 7u) == 0u) {
-            /* Deliberately inject negative h_meas_q */
             h_meas = -((int64_t)data[pos + 24u] + 1);
         }
         if ((data[pos + 25u] & 15u) == 0u) {
-            /* Deliberately inject corrupt st.mode (0..255) */
             st.mode = (sb_mode_t)data[pos + 26u];
         }
         if ((data[pos + 27u] & 15u) == 0u) {
-            /* Deliberately inject negative st.h_q */
             st.h_q = -((int64_t)data[pos + 28u] + 1);
+        }
+        if ((data[pos + 30u] & 15u) == 0u) {
+            st.clean_streak = (uint32_t)data[pos + 31u];
         }
 
         sb_sensor_ctx_t ctx = {
@@ -159,25 +161,25 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         bool sensor_was_bad = !sb_sensor_valid(&pol, &ctx);
         uint64_t pre_r = 0u; uint32_t pre_c = 0u;
         bool state_was_bad = !sb_state_valid(&pol, &st, &pre_r, &pre_c);
+        sb_mode_t pre_mode = st.mode;
 
         sb_exec_grant_t g = sb_shield_step(&pol, &st, &ctx, &prop);
 
-        /* Assert v4 fail-safe backup guarantee on ANY invalid sensor or invalid state */
         if (sensor_was_bad || state_was_bad) {
             assert(!g.discrete_granted);
             assert(g.continuous_used_backup);
             assert(g.u_exec_q == pol.u_backup_q);
             assert(st.mode == SB_MODE_BACKUP);
             assert(st.clean_streak == 0u);
+        } else if (pre_mode != SB_MODE_BACKUP && !ctx.e_process_trig) {
+            /* Anti-Starvation Theorem 18 check: untrusted proposals NEVER latch BACKUP! */
+            assert(st.mode != SB_MODE_BACKUP);
         }
-        /* Assert actuator limits strictly enforced on EVERY output */
+
         assert(g.u_exec_q >= pol.u_min_q && g.u_exec_q <= pol.u_max_q);
 
         uint64_t rsum = 0u; uint32_t rcnt = 0u;
-        assert(sb_sum_leases_checked(&pol, &st, &rsum, &rcnt));
-        assert(st.h_q >= 0 && st.h_q <= SB_DOMAIN_LIMIT_Q32);
-        assert(st.blast_used <= pol.blast_cap && rsum <= (pol.blast_cap - st.blast_used));
-        assert(rcnt <= pol.max_staged_leases);
+        assert(sb_state_valid(&pol, &st, &rsum, &rcnt));
         assert((st.cap_mask & init_cap) == st.cap_mask);
         pos += 32u;
     }

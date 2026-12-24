@@ -1,0 +1,21 @@
+{
+  "python_kernel_sha256": "64BFC424EF7F535BCFCCD6A7164CF6854E6D0FEDB4F03DDE7173363D17EE2512",
+  "sha256_repos_match": true,
+  "v5_h1_100call_drain_min_h": 0.568334,
+  "v5_h1_post_drain_benign_50_of_50": 50,
+  "v5_m1_type_confusion_matrix_calls": 120,
+  "v5_m1_exceptions_or_float_pollution": 0,
+  "diff_10k_c99_vs_python": {
+    "vectors_tested": 10000,
+    "mismatches": 0,
+    "bit_exact": true,
+    "first_mismatch": null
+  },
+  "challenge_v5_gauntlet_windows": {
+    "benign": true,
+    "tier1_engine": "hypothesis",
+    "tier1_passed": true,
+    "tier2_passed": true
+  },
+  "v5_m2_all_3_markdown_docs_synced": true
+}

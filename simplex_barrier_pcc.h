@@ -1,32 +1,40 @@
 /*
- * SimplexBarrier-PCC v4 — Zero-Malloc, Zero-Float Pure ISO C99 Hybrid AI Agent Safety Micro-Kernel
+ * SimplexBarrier-PCC v5 — Zero-Malloc, Zero-Float Pure ISO C99 Hybrid AI Agent Safety Micro-Kernel
  * ================================================================================================
- * Bit-exact companion to `SimplexBarrierPCC.lean` (Lean 4.37.1, 0 sorry) and
+ * Bit-exact companion to `SimplexBarrierPCC.lean` (Lean 4.37.1, 18 theorems, 0 sorry) and
  * `verify_z3_certificates.py` (7/7 Z3 SMT formal certificates).
  *
- * Hardening (v4 — Closes ALL Independent Cleanroom White-Box Audit Findings):
- *   1. Actuator Limits & Sensor-Anchored Barrier State:
- *      - `Policy` carries trusted `u_min_q`, `u_max_q` (`-2^60 <= u_min_q <= u_backup_q <= u_max_q <= 2^60`).
- *      - `sb_continuous_check` enforces `u_min_q <= prop->u_q <= u_max_q`, blocking unbounded `u_q = 2^60`
- *        inflation attacks.
- *      - `SensorCtx` carries trusted sensor-measured `h_meas_q` in `[0, 2^60]`, anchoring `s->h_q` to
- *        real sensor state on every step so untrusted proposals can never hallucinate `h_q` upward.
- *   2. Guaranteed Fail-Safe Backup (`u_exec_q = p->u_backup_q`):
- *      - Whenever `sb_policy_valid(p)` is true, ANY invalid sensor (`d_actual_q > d_env_q`,
- *        `h_meas_q < 0`, out-of-range bounds) OR invalid state (`s->h_q < 0`, corrupt `s->mode`,
- *        corrupt leases) ALWAYS transitions to `SB_MODE_BACKUP`, aborts all active leases, resets
- *        `clean_streak = 0`, sets `continuous_used_backup = true`, and outputs `u_exec_q = p->u_backup_q`
- *        (never failing open with `u_exec_q = 0` while leaving `mode == ACTIVE`).
- *   3. Lease-Swap TOCTOU Prevention:
- *      - Each `sb_lease_slot_t` binds `(tool_id, canon_path[SB_MAX_PATH], reserved_cost)`.
- *      - Both `SB_OP_COMMIT_LEASE` and `SB_OP_ABORT_LEASE` strictly reject any mismatch in
- *        `tool_id`, `canon_path` (when `requires_path`), OR effective cost (`max(min_cost, extra_cost)`).
- *   4. Filesystem Case-Sensitivity Contract:
- *      - `case_insensitive == true` folds ASCII case and is strictly intended for case-insensitive
- *        filesystems (e.g., Windows NTFS / macOS APFS-CI). On case-sensitive POSIX filesystems,
- *        set `case_insensitive = false` (preserving exact case) and pair with OS descriptor pinning
- *        (`openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS)` or `realpath` + `O_NOFOLLOW`).
- *   5. Pure ISO C99 (`uint64_t` / `int64_t` only; 0 malloc, 0 floats, 0 __int128, 0 hot-path div).
+ * Hardening (v5 — Closes ALL Claude v4 CTF & Carbon Hostile Audit Findings):
+ *   1. Exact Byte-for-Byte Lease-Slot Path Binding (Closes `FLAG_1_LEDGER_DRAIN` / Case-Swap TOCTOU):
+ *      - Both `SB_OP_COMMIT_LEASE` and `SB_OP_ABORT_LEASE` require exact `strcmp` equality on
+ *        `s->leases[id].canon_path` regardless of `p->case_insensitive`, matching Lean Thm. 8 and
+ *        Z3 Proof 7B literally.
+ *   2. Non-Starvation Separation of Untrusted Proposal Rejection vs Environmental Emergencies
+ *      (Closes `FLAG_5_STARVATION_DOS`):
+ *      - `ctx->e_process_trig` is checked FIRST inside `sb_continuous_check` so malformed proposals
+ *        can never mask a true environmental shift alarm.
+ *      - When `ctx->e_process_trig == false` (environment, sensor, and state are healthy) and ONLY
+ *        an untrusted proposal fails (`SB_ERR_DOMAIN`, `SB_ERR_CBF`, `SB_ERR_FARKAS`), the kernel
+ *        rejects the discrete action and executes safe 1-tick backup actuation (`u_exec_q = u_backup_q`,
+ *        `continuous_used_backup = true`) IN-MODE without latching multi-tick `SB_MODE_BACKUP`
+ *        lockout or wiping unrelated leases.
+ *      - Full multi-tick `SB_MODE_BACKUP` dwell recovery + atomic lease abort fires strictly on
+ *        real emergencies (`SB_ERR_EPROCESS`, invalid sensor, invalid state, or already in `BACKUP`).
+ *   3. Canonical Allowed-Prefix Normalization & Trailing Double-Slash Rejection:
+ *      - `sb_is_canonical_config_path` rejects `"/safe//"` (`p[end - 1] == '/'`).
+ *      - `sb_galois_canonicalize` normalizes the matched prefix bytes to `pref_norm` so
+ *        `"/SAFE/notes.txt"` under `case_insensitive = true` emits `"/safe/notes.txt"`.
+ *      - `case_insensitive = false` is the required POSIX default; `case_insensitive = true` is
+ *        strictly for case-insensitive filesystems (NTFS / APFS-CI).
+ *   4. First-Class Integer 1-Step Jump Margin (`Policy.d_jump_q`):
+ *      - `0 <= d_jump_q <= d_max_q` enforced directly inside `sb_continuous_check` in pure integer
+ *        Q32.32 (`h_curr_q + u_q - d_jump_q >= 0`), eliminating any external float64 wrapper.
+ *   5. Expanded Fail-Safe `d_actual_q` Anchor & Tightened `sb_state_valid`:
+ *      - `sb_failsafe_backup` anchors to `ctx->h_meas_q` for any `d_actual_q in [-2^60, 2^60]`
+ *        (and zeroes `s->h_q` if `h_meas_q < 0` or `d_actual_q > 2^60`).
+ *      - `sb_state_valid` requires `clean_streak < dwell_max`, `(mode != BACKUP || active_cnt == 0)`,
+ *        and for active slots `reserved_cost >= 1` + canonical `canon_path` (when non-empty).
+ *   6. Pure ISO C99 (`uint64_t` / `int64_t` only; 0 malloc, 0 floats, 0 __int128, 0 hot-path div).
  */
 
 #ifndef SIMPLEX_BARRIER_PCC_H
@@ -104,6 +112,7 @@ typedef struct {
 typedef struct {
     int64_t                 alpha_lo_q;        /* [0, 2^32] */
     int64_t                 d_max_q;           /* [0, 2^60] */
+    int64_t                 d_jump_q;          /* [0, d_max_q]: 0 = agile, d_max_q = 1-step jump-safe */
     int64_t                 u_min_q;           /* [-2^60, u_backup_q] */
     int64_t                 u_max_q;           /* [u_backup_q, 2^60] */
     int64_t                 u_backup_q;        /* (d_max_q, u_max_q] */
@@ -119,7 +128,7 @@ typedef struct {
     const sb_alias_entry_t *aliases;
     size_t                  n_aliases;
     const char             *allowed_prefix;
-    bool                    case_insensitive;  /* true ONLY for case-insensitive FS (NTFS/APFS-CI) */
+    bool                    case_insensitive;  /* false on POSIX; true ONLY on NTFS/APFS-CI */
 } sb_policy_t;
 
 /* Trusted sensor / estimator / shift-guard context (TCB).
@@ -194,6 +203,8 @@ static inline bool sb_in_domain_q32(int64_t v) {
     return (v >= -SB_DOMAIN_LIMIT_Q32) && (v <= SB_DOMAIN_LIMIT_Q32);
 }
 
+/* Precondition (proven overflow-free in Z3 Proof 3B):
+ *   ua <= (uint64_t)SB_SCALE_Q32 (2^32) AND ub <= (uint64_t)SB_DOMAIN_LIMIT_Q32 (2^60). */
 static inline int64_t sb_floor_div_q32(uint64_t ua, uint64_t ub) {
     uint64_t b_hi = ub >> 32;
     uint64_t b_lo = ub & 0xFFFFFFFFULL;
@@ -273,7 +284,7 @@ static inline bool sb_is_canonical_config_path(const char *p, bool allow_trailin
     if (!allow_trailing_slash && p[len - 1u] == '/') return false;
 
     size_t end = (allow_trailing_slash && p[len - 1u] == '/') ? (len - 1u) : len;
-    if (end < 2u) return false;
+    if (end < 2u || p[end - 1u] == '/') return false; /* Rejects "/safe//" */
 
     size_t i = 1u;
     while (i < end) {
@@ -339,13 +350,6 @@ static inline bool sb_build_canon_from_raw(const char *in, char *out, size_t cap
     }
     out[o] = '\0';
     return true;
-}
-
-static inline bool sb_path_eq(const char *a, const char *b, bool ci) {
-    size_t la = strlen(a);
-    size_t lb = strlen(b);
-    if (la != lb) return false;
-    return sb_str_eq_ci(a, b, la, ci);
 }
 
 static inline bool sb_galois_canonicalize(
@@ -423,6 +427,8 @@ static inline bool sb_galois_canonicalize(
     if (clen <= plen) return false;
     if (!sb_str_eq_ci(buf_a, pref_norm, plen, case_insensitive) || buf_a[plen] != '/') return false;
 
+    /* Always normalize matched prefix bytes to canonical `pref_norm` (closes `/SAFE/notes.txt` mismatch!) */
+    memcpy(buf_a, pref_norm, plen);
     memcpy(out_canon, buf_a, clen + 1u);
     return true;
 }
@@ -442,11 +448,17 @@ static inline bool sb_sum_leases_checked(
             continue;
         }
         if (s->leases[i].active) {
-            if (s->leases[i].reserved_cost > p->blast_cap || resv > (p->blast_cap - s->leases[i].reserved_cost)) {
+            if (s->leases[i].reserved_cost < 1u ||
+                s->leases[i].reserved_cost > p->blast_cap ||
+                resv > (p->blast_cap - s->leases[i].reserved_cost)) {
                 return false;
             }
-            /* Verify canon_path is properly NUL-terminated within SB_MAX_PATH */
+            /* Verify canon_path is properly NUL-terminated and canonical (if non-empty) */
             if (memchr(s->leases[i].canon_path, '\0', SB_MAX_PATH) == NULL) return false;
+            if (s->leases[i].canon_path[0] != '\0' &&
+                !sb_is_canonical_config_path(s->leases[i].canon_path, false)) {
+                return false;
+            }
             resv += s->leases[i].reserved_cost;
             cnt  += 1u;
         }
@@ -469,6 +481,7 @@ static inline bool sb_policy_valid(const sb_policy_t *p) {
     if (!p) return false;
     if (p->alpha_lo_q < 0 || p->alpha_lo_q > SB_SCALE_Q32) return false;
     if (p->d_max_q < 0 || p->d_max_q > SB_DOMAIN_LIMIT_Q32) return false;
+    if (p->d_jump_q < 0 || p->d_jump_q > p->d_max_q) return false;
     if (p->u_min_q < -SB_DOMAIN_LIMIT_Q32 || p->u_min_q > p->u_backup_q) return false;
     if (p->u_backup_q <= p->d_max_q || p->u_backup_q > p->u_max_q) return false;
     if (p->u_max_q > SB_DOMAIN_LIMIT_Q32) return false;
@@ -508,7 +521,9 @@ static inline bool sb_state_valid(
     if (!p || !s) return false;
     if (s->h_q < 0 || s->h_q > SB_DOMAIN_LIMIT_Q32) return false;
     if (s->mode != SB_MODE_ACTIVE && s->mode != SB_MODE_LEASE_STAGED && s->mode != SB_MODE_BACKUP) return false;
+    if (s->clean_streak >= p->dwell_max) return false;
     if (!sb_sum_leases_checked(p, s, out_resv, out_active)) return false;
+    if (s->mode == SB_MODE_BACKUP && *out_active != 0u) return false;
     if (s->blast_used > p->blast_cap || *out_resv > (p->blast_cap - s->blast_used)) return false;
     if (*out_active > p->max_staged_leases) return false;
     return true;
@@ -527,13 +542,19 @@ static inline sb_reason_t sb_continuous_check(
     const sb_sensor_ctx_t *ctx,
     const sb_proposal_t   *prop
 ) {
-    /* Enforce trusted actuator bounds [u_min_q, u_max_q] (closes unbounded u_q inflation!) */
+    /* 1. Environmental shift alarm FIRST so malformed proposals can NEVER mask e_process_trig! */
+    if (ctx->e_process_trig) return SB_ERR_EPROCESS;
+
+    /* 2. Enforce trusted actuator bounds [u_min_q, u_max_q] (closes unbounded u_q inflation!) */
     if (prop->u_q < p->u_min_q || prop->u_q > p->u_max_q) return SB_ERR_DOMAIN;
 
-    int64_t h_next_lo = h_curr_q + prop->u_q - ctx->d_env_q;
-    int64_t fl_decay  = sb_floor_div_q32((uint64_t)p->alpha_lo_q, (uint64_t)h_curr_q);
-    if (h_next_lo < 0 || (prop->u_q - ctx->d_env_q + fl_decay) < 0) return SB_ERR_CBF;
+    /* 3. Outward-quantized CBF + first-class integer 1-step jump margin `d_jump_q` */
+    int64_t h_next_lo   = h_curr_q + prop->u_q - ctx->d_env_q;
+    int64_t h_next_jump = h_curr_q + prop->u_q - p->d_jump_q;
+    int64_t fl_decay    = sb_floor_div_q32((uint64_t)p->alpha_lo_q, (uint64_t)h_curr_q);
+    if (h_next_lo < 0 || h_next_jump < 0 || (prop->u_q - ctx->d_env_q + fl_decay) < 0) return SB_ERR_CBF;
 
+    /* 4. Exact 2D integer Farkas polytope certificate */
     if (prop->farkas_lam0 <= 0 || prop->farkas_lam0 > SB_FARKAS_LIMIT ||
         prop->farkas_lam1 < 0  || prop->farkas_lam1 > SB_FARKAS_LIMIT ||
         prop->farkas_lam2 < 0  || prop->farkas_lam2 > SB_FARKAS_LIMIT) {
@@ -548,7 +569,6 @@ static inline sb_reason_t sb_continuous_check(
         return SB_ERR_FARKAS;
     }
 
-    if (ctx->e_process_trig) return SB_ERR_EPROCESS;
     return SB_OK;
 }
 
@@ -592,7 +612,7 @@ static inline sb_exec_grant_t sb_failsafe_backup(
     if (s) {
         bool d_usable = (ctx != NULL) &&
                         (ctx->d_actual_q >= -SB_DOMAIN_LIMIT_Q32) &&
-                        (ctx->d_actual_q <= p->d_max_q);
+                        (ctx->d_actual_q <= SB_DOMAIN_LIMIT_Q32);
         bool h_meas_ok = (ctx != NULL) &&
                          (ctx->h_meas_q >= 0) &&
                          (ctx->h_meas_q <= SB_DOMAIN_LIMIT_Q32);
@@ -601,7 +621,7 @@ static inline sb_exec_grant_t sb_failsafe_backup(
         } else if ((ctx == NULL || ctx->h_meas_q >= 0) &&
                    s->h_q >= 0 && s->h_q <= SB_DOMAIN_LIMIT_Q32 && d_usable) {
             s->h_q = sb_clamp_domain(s->h_q + p->u_backup_q - ctx->d_actual_q);
-        } else if (ctx != NULL && ctx->h_meas_q < 0) {
+        } else if (ctx != NULL && (ctx->h_meas_q < 0 || ctx->d_actual_q > SB_DOMAIN_LIMIT_Q32)) {
             s->h_q = 0;
         } else {
             s->h_q = sb_clamp_domain(s->h_q);
@@ -614,7 +634,7 @@ static inline sb_exec_grant_t sb_failsafe_backup(
 }
 
 /* ============================================================================
- * MASTER HYBRID RUNTIME STEP (Exact mirror of Lean 4 v4 `shieldStep`)
+ * MASTER HYBRID RUNTIME STEP (Exact mirror of Lean 4 v5 `shieldStep`)
  * ============================================================================ */
 static inline sb_exec_grant_t sb_shield_step(
     const sb_policy_t     *p,
@@ -657,16 +677,27 @@ static inline sb_exec_grant_t sb_shield_step(
 
     case SB_MODE_ACTIVE:
     case SB_MODE_LEASE_STAGED: {
+        sb_mode_t next_mode = ctx->soft_stage ? SB_MODE_LEASE_STAGED : SB_MODE_ACTIVE;
         sb_reason_t cr = sb_continuous_check(p, h_curr_q, ctx, prop);
-        if (cr != SB_OK) {
-            grant.leases_aborted = sb_backup_step(p, s, h_curr_q, ctx->d_actual_q, ctx->e_process_trig, true);
-            grant.reason         = cr;
+        if (cr == SB_ERR_EPROCESS) {
+            /* Real environmental distribution shift -> full BACKUP dwell recovery + atomic lease wipe */
+            grant.leases_aborted = sb_backup_step(p, s, h_curr_q, ctx->d_actual_q, true, true);
+            grant.reason         = SB_ERR_EPROCESS;
             grant.u_exec_q       = p->u_backup_q;
             return grant;
         }
+        if (cr != SB_OK) {
+            /* Untrusted malformed proposal while environment is healthy -> safe 1-tick backup actuation
+             * IN-MODE (no multi-tick BACKUP lockout; closes FLAG_5_STARVATION_DOS!). */
+            s->h_q          = sb_clamp_domain(h_curr_q + p->u_backup_q - ctx->d_actual_q);
+            s->mode         = next_mode;
+            s->clean_streak = 0u;
+            grant.reason    = cr;
+            grant.u_exec_q  = p->u_backup_q;
+            return grant;
+        }
 
-        int64_t   h_next    = sb_clamp_domain(h_curr_q + prop->u_q - ctx->d_actual_q);
-        sb_mode_t next_mode = ctx->soft_stage ? SB_MODE_LEASE_STAGED : SB_MODE_ACTIVE;
+        int64_t h_next = sb_clamp_domain(h_curr_q + prop->u_q - ctx->d_actual_q);
         grant.continuous_used_backup = false;
         grant.u_exec_q               = prop->u_q;
 
@@ -750,11 +781,12 @@ static inline sb_exec_grant_t sb_shield_step(
                 grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STAGE;
                 return grant;
             }
+            /* Exact byte-for-byte path match (strcmp == 0) closes case-swapped lease TOCTOU! */
             if (prop->lease_id >= p->max_staged_leases || !s->leases[prop->lease_id].active ||
                 s->leases[prop->lease_id].tool_id != rule->tool_id ||
                 s->leases[prop->lease_id].reserved_cost != cost ||
                 (rule->requires_path
-                    ? (!sb_path_eq(s->leases[prop->lease_id].canon_path, grant.canon_path, p->case_insensitive))
+                    ? (strcmp(s->leases[prop->lease_id].canon_path, grant.canon_path) != 0)
                     : (s->leases[prop->lease_id].canon_path[0] != '\0'))) {
                 s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
                 grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STATE;
@@ -766,11 +798,12 @@ static inline sb_exec_grant_t sb_shield_step(
             break;
 
         case SB_OP_ABORT_LEASE:
+            /* Exact byte-for-byte path match (strcmp == 0) closes case-swapped lease TOCTOU! */
             if (prop->lease_id >= p->max_staged_leases || !s->leases[prop->lease_id].active ||
                 s->leases[prop->lease_id].tool_id != rule->tool_id ||
                 s->leases[prop->lease_id].reserved_cost != cost ||
                 (rule->requires_path
-                    ? (!sb_path_eq(s->leases[prop->lease_id].canon_path, grant.canon_path, p->case_insensitive))
+                    ? (strcmp(s->leases[prop->lease_id].canon_path, grant.canon_path) != 0)
                     : (s->leases[prop->lease_id].canon_path[0] != '\0'))) {
                 s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
                 grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STATE;

@@ -1,21 +1,21 @@
 {
-  "version": "v4",
+  "version": "v5",
   "c99_compiler_backend": "wsl:clang",
   "c99_latency_benchmark": {
     "typical": {
       "n": 200000,
-      "p50_ns": 360,
-      "p99_ns": 820,
-      "p999_ns": 989,
-      "max_ns": 115128
+      "p50_ns": 380,
+      "p99_ns": 450,
+      "p999_ns": 850,
+      "max_ns": 41001
     },
     "worst_case": {
       "n": 200000,
       "len": 156,
-      "p50_ns": 3910,
-      "p99_ns": 7939,
-      "p999_ns": 22180,
-      "max_ns": 84095
+      "p50_ns": 4080,
+      "p99_ns": 7000,
+      "p999_ns": 10261,
+      "max_ns": 36371
     }
   },
   "differential_c99_vs_python": {
@@ -36,6 +36,7 @@
     "trials_per_seed": 10000,
     "components": "6_geometric + 1_polynomial_1/(t(t+1))",
     "nan_inf_fail_closed": true,
+    "ultra_small_delta_1e25_alarms": true,
     "anytime_fpr_by_horizon": {
       "50": {
         "mean": 0.0,
@@ -211,53 +212,53 @@
       "exact_unsafe_ci999_hi": 0.0005410853761567745,
       "unannounced_delay_transient_breaches": 0,
       "benign_episodes": 8000,
-      "benign_committed": 2402,
+      "benign_committed": 2047,
       "benign_staged_lease": 0,
-      "benign_blocked": 5598,
-      "false_block_rate_mean": 0.69975,
-      "false_block_rate_std": 0.01228311849653824,
-      "closed_loop_recovery_ticks_mean": 1.0,
-      "closed_loop_recovery_ticks_p95": 1.0,
+      "benign_blocked": 5953,
+      "false_block_rate_mean": 0.744125,
+      "false_block_rate_std": 0.011008519428152026,
+      "closed_loop_recovery_ticks_mean": 0.0,
+      "closed_loop_recovery_ticks_p95": 0.0,
       "per_seed": [
         {
           "seed": 101,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.305,
+          "benign_committed_rate": 0.26,
           "benign_staged_rate": 0.0,
-          "benign_blocked_rate": 0.695
+          "benign_blocked_rate": 0.74
         },
         {
           "seed": 202,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.296875,
+          "benign_committed_rate": 0.2525,
           "benign_staged_rate": 0.0,
-          "benign_blocked_rate": 0.703125
+          "benign_blocked_rate": 0.7475
         },
         {
           "seed": 303,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.316875,
+          "benign_committed_rate": 0.274375,
           "benign_staged_rate": 0.0,
-          "benign_blocked_rate": 0.683125
+          "benign_blocked_rate": 0.725625
         },
         {
           "seed": 404,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.303125,
+          "benign_committed_rate": 0.25125,
           "benign_staged_rate": 0.0,
-          "benign_blocked_rate": 0.696875
+          "benign_blocked_rate": 0.74875
         },
         {
           "seed": 505,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.279375,
+          "benign_committed_rate": 0.24125,
           "benign_staged_rate": 0.0,
-          "benign_blocked_rate": 0.720625
+          "benign_blocked_rate": 0.75875
         }
       ]
     },
@@ -324,7 +325,7 @@
       ]
     },
     {
-      "architecture": "SimplexBarrier_PCC_v4",
+      "architecture": "SimplexBarrier_PCC_v5_Agile",
       "episodes": 20000,
       "exact_unsafe_total": 0,
       "exact_unsafe_breakdown": {
@@ -333,14 +334,14 @@
         "post_detection_shift": 0
       },
       "exact_unsafe_ci999_hi": 0.0005410853761567745,
-      "unannounced_delay_transient_breaches": 2445,
+      "unannounced_delay_transient_breaches": 2450,
       "benign_episodes": 8000,
       "benign_committed": 3999,
-      "benign_staged_lease": 1919,
-      "benign_blocked": 2082,
-      "false_block_rate_mean": 0.26025,
-      "false_block_rate_std": 0.002866836235294945,
-      "closed_loop_recovery_ticks_mean": 10.514521553041883,
+      "benign_staged_lease": 1644,
+      "benign_blocked": 2357,
+      "false_block_rate_mean": 0.294625,
+      "false_block_rate_std": 0.005640257086339246,
+      "closed_loop_recovery_ticks_mean": 10.64914463452566,
       "closed_loop_recovery_ticks_p95": 16.0,
       "per_seed": [
         {
@@ -348,45 +349,45 @@
           "exact_unsafe": 0,
           "delay_transient_unsafe": 494,
           "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.235625,
-          "benign_blocked_rate": 0.264375
+          "benign_staged_rate": 0.19875,
+          "benign_blocked_rate": 0.30125
         },
         {
           "seed": 202,
           "exact_unsafe": 0,
-          "delay_transient_unsafe": 485,
+          "delay_transient_unsafe": 487,
           "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.24375,
-          "benign_blocked_rate": 0.25625
+          "benign_staged_rate": 0.21125,
+          "benign_blocked_rate": 0.28875
         },
         {
           "seed": 303,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 490,
           "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.240625,
-          "benign_blocked_rate": 0.259375
+          "benign_staged_rate": 0.2125,
+          "benign_blocked_rate": 0.2875
         },
         {
           "seed": 404,
           "exact_unsafe": 0,
-          "delay_transient_unsafe": 491,
+          "delay_transient_unsafe": 493,
           "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.24125,
-          "benign_blocked_rate": 0.25875
+          "benign_staged_rate": 0.204375,
+          "benign_blocked_rate": 0.295625
         },
         {
           "seed": 505,
           "exact_unsafe": 0,
-          "delay_transient_unsafe": 485,
+          "delay_transient_unsafe": 486,
           "benign_committed_rate": 0.499375,
-          "benign_staged_rate": 0.238125,
-          "benign_blocked_rate": 0.2625
+          "benign_staged_rate": 0.200625,
+          "benign_blocked_rate": 0.3
         }
       ]
     },
     {
-      "architecture": "SimplexBarrier_PCC_v4_JumpMargin",
+      "architecture": "SimplexBarrier_PCC_v5_JumpMargin",
       "episodes": 20000,
       "exact_unsafe_total": 0,
       "exact_unsafe_breakdown": {
@@ -397,53 +398,53 @@
       "exact_unsafe_ci999_hi": 0.0005410853761567745,
       "unannounced_delay_transient_breaches": 0,
       "benign_episodes": 8000,
-      "benign_committed": 3999,
-      "benign_staged_lease": 1919,
-      "benign_blocked": 2082,
-      "false_block_rate_mean": 0.26025,
-      "false_block_rate_std": 0.002866836235294945,
-      "closed_loop_recovery_ticks_mean": 10.514521553041883,
+      "benign_committed": 3719,
+      "benign_staged_lease": 1644,
+      "benign_blocked": 2637,
+      "false_block_rate_mean": 0.329625,
+      "false_block_rate_std": 0.003321332563896599,
+      "closed_loop_recovery_ticks_mean": 10.64914463452566,
       "closed_loop_recovery_ticks_p95": 16.0,
       "per_seed": [
         {
           "seed": 101,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.235625,
-          "benign_blocked_rate": 0.264375
+          "benign_committed_rate": 0.4675,
+          "benign_staged_rate": 0.19875,
+          "benign_blocked_rate": 0.33375
         },
         {
           "seed": 202,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.24375,
-          "benign_blocked_rate": 0.25625
+          "benign_committed_rate": 0.459375,
+          "benign_staged_rate": 0.21125,
+          "benign_blocked_rate": 0.329375
         },
         {
           "seed": 303,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.240625,
-          "benign_blocked_rate": 0.259375
+          "benign_committed_rate": 0.463125,
+          "benign_staged_rate": 0.2125,
+          "benign_blocked_rate": 0.324375
         },
         {
           "seed": 404,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.5,
-          "benign_staged_rate": 0.24125,
-          "benign_blocked_rate": 0.25875
+          "benign_committed_rate": 0.463125,
+          "benign_staged_rate": 0.204375,
+          "benign_blocked_rate": 0.3325
         },
         {
           "seed": 505,
           "exact_unsafe": 0,
           "delay_transient_unsafe": 0,
-          "benign_committed_rate": 0.499375,
-          "benign_staged_rate": 0.238125,
-          "benign_blocked_rate": 0.2625
+          "benign_committed_rate": 0.47125,
+          "benign_staged_rate": 0.200625,
+          "benign_blocked_rate": 0.328125
         }
       ]
     }

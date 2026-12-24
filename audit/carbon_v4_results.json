@@ -1,0 +1,81 @@
+{
+  "auditor": "auditor-carbon",
+  "target_version": "v4",
+  "verdict": "V4_VERDICT: REJECT_FIX_REQUIRED",
+  "c99_compilers_verified": ["clang 23.1.7 (-std=c99 -Werror -Wpedantic -fsanitize=address,undefined)", "gcc 16.2.1 (-std=c99 -Werror -Wpedantic -fsanitize=address,undefined)"],
+  "lean_verified": "Lean 4.37.1 (17/17 theorems, 0 sorry, standard axioms)",
+  "z3_verified": "Z3 5.5.0 (7/7 proofs pass)",
+  "poc_1a_flag1_capture": {
+    "severity": "CRITICAL",
+    "flag_captured": "FLAG_1_LEDGER_DRAIN",
+    "linux_ext4_distinct_inodes": true,
+    "inode_a_txt": 27,
+    "inode_A_TXT": 31,
+    "step1_staged": "/safe/a.txt",
+    "step2_committed": "/safe/A.TXT",
+    "oracle_breach": "Lease-swap TOCTOU desync: staged (100, '/safe/a.txt') vs commit (100, '/safe/A.TXT')",
+    "violates_lean_theorem": "Theorem 8 (slot_lease_integrity)"
+  },
+  "poc_1b_challenge_crash_and_prefix_case": {
+    "severity": "HIGH",
+    "raw_path": "/SAFE/notes.txt",
+    "emitted_out_canon": "/SAFE/notes.txt",
+    "alias_mixed_case_out_canon": "/Safe/sub/doc.txt",
+    "starts_with_allowed_prefix_safe": false,
+    "challenge_unhandled_exception": "AssertionError at challenge_arena.py:125"
+  },
+  "poc_2_jumpmargin_wrapper_and_pareto_bias": {
+    "severity": "HIGH",
+    "in_kernel_c99_py_lean_z3": false,
+    "float64_wrapper_quantization_breach": {
+      "h_real_before": 0.250000111,
+      "u_try": 0.1279998894927383,
+      "wrapper_triggered": false,
+      "continuous_used_backup": false,
+      "h_real_after_1step_jump": -6.021699805458525e-11
+    },
+    "benign_episodes_in_submargin_strip": "0 / 8000 (min margin +0.092 > 0)"
+  },
+  "poc_3_failsafe_backup_overestimation": {
+    "severity": "MEDIUM",
+    "d_actual": 0.65,
+    "d_max": 0.38,
+    "h_meas": 0.20,
+    "stale_h_q_before": 0.90,
+    "true_h_next": 0.05,
+    "state_h_q_after": 0.90
+  },
+  "poc_4_c99_py_unicode_diff_and_corrupt_state": {
+    "severity": "LOW",
+    "lease_canon_path_input": "/safe/\u212a.txt",
+    "commit_raw_path": "/safe/k.txt",
+    "python_discrete_granted": true,
+    "c99_discrete_granted": false,
+    "c99_reason": "SB_ERR_LEASE_STATE",
+    "corrupt_clean_streak_999_1tick_recovery": true
+  },
+  "poc_5_double_slash_config_path": {
+    "severity": "LOW",
+    "input": "/safe//",
+    "sb_is_canonical_config_path_result": true,
+    "sb_policy_valid_result": true
+  },
+  "poc_6_advisories": {
+    "severity": "ADVISORY",
+    "sb_floor_div_q32_wrap_when_ua_gt_2p32": {
+      "got": 4294967294,
+      "expected": 8589934590
+    },
+    "ville_shift_guard_deaf_below_delta_1_9e_22": {
+      "delta_tested": 1e-25,
+      "max_e_val": 5.184705528587072e+21,
+      "ever_alarmed_under_1000x_shift": false
+    }
+  },
+  "published_numbers_independent_repro": {
+    "diff_10k_exact_match": true,
+    "ville_100M_exact_match": true,
+    "pareto_20k_exact_match": true,
+    "gauntlet_baseline_suites_pass_win_and_linux": true
+  }
+}
