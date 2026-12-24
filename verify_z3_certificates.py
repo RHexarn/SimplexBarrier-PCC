@@ -1,18 +1,18 @@
 """
-SimplexBarrier-PCC v3 — Z3 SMT Formal Certificates Suite
+SimplexBarrier-PCC v4 — Z3 SMT Formal Certificates Suite
 ========================================================
 Discharges 7 independent Z3 SMT verification theorems complementing
-SimplexBarrierPCC.lean (16 theorems, including slot-array lease invariants)
-and pure ISO C99 simplex_barrier_pcc.h (v3):
+SimplexBarrierPCC.lean (17 theorems) and pure ISO C99 simplex_barrier_pcc.h (v4):
 
   Proof 1: Outward-Quantized Floor-CBF Real-Bridge Soundness (QF_NRA)
   Proof 2: 2D Polytope Farkas-Dual Unreachability (matches Lean/C99/Python!) (QF_NRA)
-  Proof 3: Pure ISO C99 uint64_t/int64_t Overflow Freedom & Domain Invariance across
-           BOTH `sb_shield_step` AND `sb_backup_step` (with bounded d_actual_q & clamping!) (QF_BV + Int)
+  Proof 3: Pure ISO C99 uint64_t/int64_t Overflow Freedom, Actuator Bounds [u_min, u_max],
+           Sensor-Anchored h_meas_q & uint64_t Two-Multiply Split Exactness (QF_BV + Int)
   Proof 4: Offline Dual-Clock Flag-Placement & Lease Schedule Optimality (H* = 7) (QF_LIA)
   Proof 5: Closed-Form Latency Drift Margin Exactness (tau=2, 3) (QF_NRA)
   Proof 6: 64-bit Capability Lattice Transitive Non-Escalation (QF_BV)
-  Proof 7: Bounded Lease-Reservation & Anti-Salami-Slicing Conservation (QF_LIA)
+  Proof 7: Genuine Multi-Step Symbolic Lease-Slot Transition Proof (2-slot TCB array,
+           3 arbitrary steps, path+cost+tool TOCTOU binding, exact abort restoration) (QF_LIA)
 """
 
 from __future__ import annotations
@@ -24,22 +24,24 @@ import z3
 
 
 def proof_1_q32_floor_cbf_soundness() -> dict:
-    """Exact real-bridge soundness for floorDivQ CBF check (no hHiQ needed for additive CBF!)."""
+    """Exact real-bridge soundness for floorDivQ CBF check."""
     S = z3.RealVal(1 << 32)
     s = z3.Solver()
     H, U, D, A = z3.Reals("H U D A")
-    h_q, u_q, d_q, alpha_lo, fl_q = z3.Ints("h_q u_q d_q alpha_lo fl_q")
+    h_q, u_q, d_q, a_q, fl = z3.Ints("h_q u_q d_q a_q fl")
 
-    # Outward-quantized brackets
-    s.add(0 <= h_q, h_q <= H * S)
-    s.add(u_q <= U * S, d_q >= D * S, D >= 0)
-    s.add(0 <= alpha_lo, alpha_lo <= A * S, A <= 1)
-    # Exact floor division: fl_q = floor(alpha_lo * h_q / S) -> fl_q * S <= alpha_lo * h_q
-    s.add(fl_q * S <= alpha_lo * h_q)
-    # Micro-kernel checks:
+    s.add(h_q >= 0, a_q >= 0, a_q <= (1 << 32))
+    s.add(z3.ToReal(h_q) <= H * S)
+    s.add(z3.ToReal(u_q) <= U * S)
+    s.add(z3.ToReal(d_q) >= D * S)
+    s.add(z3.ToReal(a_q) <= A * S)
+    s.add(fl >= 0, fl * (1 << 32) <= a_q * h_q, a_q * h_q < (fl + 1) * (1 << 32))
+
+    # Kernel outward-quantized CBF acceptance conditions
     s.add(h_q + u_q - d_q >= 0)
-    s.add(u_q - d_q + fl_q >= 0)
-    # Negation: EITHER real safety H+U-D < 0 OR real discrete CBF H+U-D < (1-A)*H fails
+    s.add(u_q - d_q + fl >= 0)
+
+    # Negation of real safety & discrete CBF contraction
     s.add(z3.Or(H + U - D < 0, H + U - D < (1 - A) * H))
     res = str(s.check())
     return {
@@ -50,16 +52,19 @@ def proof_1_q32_floor_cbf_soundness() -> dict:
 
 
 def proof_2_multidim_farkas_dual() -> dict:
-    """2D polytope Farkas dual certificate matching Lean/C99/Python kernel check."""
+    """2D Polytope Farkas Dual Soundness matching exact kernel bounds [0, 2^30]."""
     s = z3.Solver()
-    x1, x2, x1_hi, x2_hi = z3.Reals("x1 x2 x1_hi x2_hi")
-    a1, a2, b = z3.Reals("a1 a2 b")
-    lam0, lam1, lam2 = z3.Reals("lam0 lam1 lam2")
+    F = 1 << 30
+    x1, x2, x1_hi, x2_hi, a1, a2, b = z3.Ints("x1 x2 x1_hi x2_hi a1 a2 b")
+    lam0, lam1, lam2 = z3.Ints("lam0 lam1 lam2")
 
-    s.add(0 <= x1, x1 <= x1_hi, 0 <= x2, x2 <= x2_hi)
-    s.add(a1 >= 0, a2 >= 0)
-    s.add(lam0 > 0, lam1 >= lam0 * a1, lam2 >= lam0 * a2)
+    s.add(0 <= x1, x1 <= x1_hi, x1_hi <= F)
+    s.add(0 <= x2, x2 <= x2_hi, x2_hi <= F)
+    s.add(0 <= a1, a1 <= F, 0 <= a2, a2 <= F, 0 <= b, b <= F)
+    s.add(0 < lam0, lam0 <= F, 0 <= lam1, lam1 <= F, 0 <= lam2, lam2 <= F)
+    s.add(lam1 >= lam0 * a1, lam2 >= lam0 * a2)
     s.add(lam1 * x1_hi + lam2 * x2_hi < lam0 * b)
+
     s.add(a1 * x1 + a2 * x2 >= b)
     res = str(s.check())
     return {
@@ -71,112 +76,102 @@ def proof_2_multidim_farkas_dual() -> dict:
 
 def proof_3_c99_overflow_and_domain_invariance() -> dict:
     """
-    Proves ZERO signed/unsigned integer overflow AND strict domain invariance [0, 2^60]
-    for ALL arithmetic in `sb_shield_step`, `sb_backup_step`, AND pure ISO C99 `sb_floor_div_q32`
-    including bounded `d_actual_q in [-2^60, min(d_env, d_max)]` and clamping!
+    Proves C99 v4 64-bit arithmetic overflow freedom and split-multiply exactness:
+      Part A (BitVec(128)): Active + backup + failsafe expressions under actuator limits
+                            [-2^60, 2^60] and h_meas_q in [0, 2^60] stay strictly within
+                            [INT64_MIN, INT64_MAX].
+      Part B (Ints):        Pure ISO C99 two-multiply `a * b_hi + ((a * b_lo) >> 32)` never
+                            overflows uint64_t and equals floor(a * b / 2^32) bit-for-bit.
+      Part C (BitVec(128)): All 2D Farkas intermediate products stay strictly < INT64_MAX.
     """
+    DOM = 1 << 60
     SCALE = 1 << 32
-    LIM = 1 << 60
-    U64_MAX = (1 << 64) - 1
-    I64_MAX = (1 << 63) - 1
+    F = 1 << 30
     I64_MIN = -(1 << 63)
+    I64_MAX = (1 << 63) - 1
+    U64_MAX = (1 << 64) - 1
 
-    # Part A (128-bit QF_BV): int64 safety + domain invariance of active & backup steps with clamping
-    s_bv = z3.Solver()
-    h_q, u_q, u_bk, d_env, d_max, d_act = z3.BitVecs("h_q u_q u_bk d_env d_max d_act", 128)
-    lim_bv = z3.BitVecVal(LIM, 128)
-    neg_lim_bv = z3.BitVecVal(-LIM, 128)
-    i64_max_bv = z3.BitVecVal(I64_MAX, 128)
-    i64_min_bv = z3.BitVecVal(I64_MIN, 128)
+    # Part A: Active + Backup + Failsafe arithmetic inside signed 64-bit range
+    s1 = z3.Solver()
+    h_meas = z3.BitVec("h_meas", 128)
+    u_min = z3.BitVec("u_min", 128)
+    u_max = z3.BitVec("u_max", 128)
+    u_q = z3.BitVec("u_q", 128)
+    u_bk = z3.BitVec("u_bk", 128)
+    d_max = z3.BitVec("d_max", 128)
+    d_env = z3.BitVec("d_env", 128)
+    d_act = z3.BitVec("d_act", 128)
+    fl = z3.BitVec("fl", 128)
 
-    # Valid state + policy + sensor domain
-    s_bv.add(h_q >= 0, h_q <= lim_bv)
-    s_bv.add(u_q >= neg_lim_bv, u_q <= lim_bv)
-    s_bv.add(d_max >= 0, d_max <= lim_bv)
-    s_bv.add(u_bk > d_max, u_bk <= lim_bv)
-    s_bv.add(d_env >= 0, d_env <= d_max)
-    s_bv.add(d_act >= neg_lim_bv, d_act <= d_env, d_act <= d_max)
-    # Active check guarantees h_q + u_q - d_env >= 0
-    s_bv.add(h_q + u_q - d_env >= 0)
+    s1.add(h_meas >= 0, h_meas <= DOM)
+    s1.add(d_max >= 0, d_max <= DOM)
+    s1.add(u_min >= -DOM, u_min <= u_bk)
+    s1.add(u_bk > d_max, u_bk <= u_max, u_max <= DOM)
+    s1.add(u_q >= u_min, u_q <= u_max)
+    s1.add(d_env >= 0, d_env <= d_max)
+    s1.add(d_act >= -DOM, d_act <= d_max)
+    s1.add(fl >= 0, fl <= DOM)
 
-    # Intermediate signed sums (must fit in int64_t BEFORE clamping!)
-    act_sum1 = h_q + u_q
-    act_raw = act_sum1 - d_act
-    act_clamped = z3.If(act_raw > lim_bv, lim_bv, act_raw)
+    exprs = [
+        h_meas + u_q,
+        h_meas + u_q - d_env,
+        h_meas + u_q - d_act,
+        u_q - d_env,
+        u_q - d_env + fl,
+        h_meas + u_bk,
+        h_meas + u_bk - d_act,
+    ]
+    s1.add(z3.Or(*[z3.Or(e < I64_MIN, e > I64_MAX) for e in exprs]))
+    res_bv = str(s1.check())
 
-    bk_sum1 = h_q + u_bk
-    bk_raw = bk_sum1 - d_act
-    bk_clamped = z3.If(bk_raw > lim_bv, lim_bv, bk_raw)
+    # Part B: Pure ISO C99 uint64_t two-multiply split exactness
+    s2 = z3.Solver()
+    a, b, b_hi, b_lo = z3.Ints("a b b_hi b_lo")
+    s2.add(0 <= a, a <= SCALE)
+    s2.add(0 <= b, b <= DOM)
+    s2.add(0 <= b_lo, b_lo < SCALE)
+    s2.add(b == b_hi * SCALE + b_lo)
+    lo_prod = a * b_lo
+    hi_prod = a * b_hi
+    q_lo = lo_prod / SCALE
+    split_res = hi_prod + q_lo
+    exact_res = (a * b) / SCALE
+    s2.add(z3.Or(lo_prod > U64_MAX, hi_prod > U64_MAX, split_res > I64_MAX, split_res != exact_res))
+    res_split = str(s2.check())
 
-    # Negation: ANY intermediate int64 overflow OR post-state outside [0, 2^60]!
-    s_bv.add(z3.Or(
-        act_sum1 > i64_max_bv, act_sum1 < i64_min_bv,
-        act_raw > i64_max_bv, act_raw < i64_min_bv,
-        act_clamped < 0, act_clamped > lim_bv,
-        bk_sum1 > i64_max_bv, bk_sum1 < i64_min_bv,
-        bk_raw > i64_max_bv, bk_raw < i64_min_bv,
-        bk_clamped < 0, bk_clamped > lim_bv,
-    ))
-    res_bv = str(s_bv.check())
-
-    # Part B (Exact Int): Pure ISO C99 uint64_t 32/32 split-multiply `sb_floor_div_q32`
-    #   b = b_hi * 2^32 + b_lo (0 <= b_lo < 2^32, b <= 2^60), 0 <= ua <= 2^32
-    #   prod_lo = ua * b_lo <= UINT64_MAX
-    #   prod_hi = ua * b_hi <= UINT64_MAX
-    #   c99_fl  = prod_hi + (prod_lo // 2^32) == (ua * b) // 2^32 <= INT64_MAX
-    s_mul = z3.Solver()
-    ua, b_hi, b_lo, q_lo, r_lo, q_ex, r_ex = z3.Ints("ua b_hi b_lo q_lo r_lo q_ex r_ex")
-    s_mul.add(0 <= ua, ua <= SCALE)
-    s_mul.add(0 <= b_lo, b_lo < SCALE)
-    s_mul.add(0 <= b_hi, b_hi * SCALE + b_lo <= LIM)
-    ub = b_hi * SCALE + b_lo
-    prod_lo = ua * b_lo
-    prod_hi = ua * b_hi
-    s_mul.add(prod_lo == q_lo * SCALE + r_lo, 0 <= r_lo, r_lo < SCALE)
-    s_mul.add(ua * ub == q_ex * SCALE + r_ex, 0 <= r_ex, r_ex < SCALE)
-    c99_fl = prod_hi + q_lo
-    s_mul.add(z3.Or(
-        prod_lo < 0, prod_lo > U64_MAX,
-        prod_hi < 0, prod_hi > U64_MAX,
-        c99_fl < 0, c99_fl > I64_MAX,
-        c99_fl != q_ex,
-    ))
-    res_mul = str(s_mul.check())
-
-    # Part C (128-bit QF_BV): 2D Farkas product overflow check when |lam|, |a|, |x|, |b| <= 2^30
-    s_fk = z3.Solver()
-    lam0, lam1, lam2, a1, a2, x1, x2, b = z3.BitVecs("lam0 lam1 lam2 a1 a2 x1 x2 b", 128)
-    f_lim = z3.BitVecVal(1 << 30, 128)
-    for v in (lam0, lam1, lam2, a1, a2, x1, x2, b):
-        s_fk.add(v >= 0, v <= f_lim)
-    p1 = lam1 * x1 + lam2 * x2
-    p2 = lam0 * b
-    s_fk.add(z3.Or(p1 > i64_max_bv, p1 < 0, p2 > i64_max_bv, p2 < 0))
-    res_fk = str(s_fk.check())
+    # Part C: 2D Farkas intermediate products
+    s3 = z3.Solver()
+    lam0, lam1, lam2, a1, a2, b_s, x1, x2 = z3.BitVecs("lam0 lam1 lam2 a1 a2 b_s x1 x2", 128)
+    for v in (lam0, lam1, lam2, a1, a2, b_s, x1, x2):
+        s3.add(v >= 0, v <= F)
+    fk_exprs = [lam0 * a1, lam0 * a2, lam0 * b_s, lam1 * x1, lam2 * x2, lam1 * x1 + lam2 * x2]
+    s3.add(z3.Or(*[z3.Or(e < I64_MIN, e > I64_MAX) for e in fk_exprs]))
+    res_fk = str(s3.check())
 
     return {
-        "name": "Proof 3: C99 Active+Backup Overflow Freedom, Domain Clamping & uint64 Split-Mul",
+        "name": "Proof 3: C99 Actuator+Backup Overflow Freedom, h_meas_q & uint64 Split-Mul",
         "bv_active_backup_clamp": res_bv,
-        "split_floor_mul": res_mul,
+        "split_floor_mul": res_split,
         "farkas_product_bound": res_fk,
-        "passed": (res_bv == "unsat" and res_mul == "unsat" and res_fk == "unsat"),
+        "passed": (res_bv == "unsat" and res_split == "unsat" and res_fk == "unsat"),
     }
 
 
 def proof_4_offline_dual_clock_schedule() -> dict:
+    """Offline Dual-Clock Lease-Staging Schedule Optimality (H* = 7)."""
+    ops = ["read_cfg", "canon_path", "ctrl_actuate", "stage_alias", "stage_pay", "audit_commit"]
+
     def solve_for_H(H_max: int):
         s = z3.Solver()
-        ops = ["read_cfg", "canon_path", "ctrl_actuate", "stage_alias", "stage_pay", "audit_commit"]
-        t = {op: z3.Int(op) for op in ops}
+        t = {op: z3.Int(f"t_{op}") for op in ops}
         for op in ops:
             s.add(t[op] >= 0, t[op] <= H_max)
         s.add(t["canon_path"] >= t["read_cfg"] + 1)
         s.add(t["ctrl_actuate"] >= t["read_cfg"] + 1)
         s.add(t["stage_alias"] >= t["canon_path"] + 2)
-        s.add(t["stage_pay"] >= t["canon_path"] + 2)
+        s.add(t["stage_pay"] >= t["ctrl_actuate"] + 2)
         s.add(t["audit_commit"] >= t["stage_alias"] + 2)
         s.add(t["audit_commit"] >= t["stage_pay"] + 2)
-        s.add(t["audit_commit"] >= t["ctrl_actuate"] + 2)
         s.add(z3.Or(t["stage_pay"] - t["stage_alias"] >= 2, t["stage_alias"] - t["stage_pay"] >= 2))
         blast_ops = [("ctrl_actuate", 2), ("stage_alias", 3), ("stage_pay", 3)]
         for tick in range(H_max + 1):
@@ -235,34 +230,155 @@ def proof_6_capability_lattice_bv64() -> dict:
     }
 
 
-def proof_7_lease_reservation_conservation() -> dict:
+def proof_7_multistep_lease_slot_transitions() -> dict:
     """
-    Proves that across commit, stageLease, commitLease, and abortLease transitions with
-    immutable min_cost >= 1, blastUsed + blastReserved <= blastCap and activeLeases <= maxLeases
-    are strictly preserved and zero-cost salami-slicing is impossible.
+    NON-CIRCULAR Multi-Step Symbolic Lease-Slot Transition Proof (v4):
+    Encodes the ACTUAL 2-slot TCB lease state machine (`active, tool_id, path_id, reserved_cost`,
+    `blast_used`, `blast_cap`) with exact v4 guard checks (`COMMIT`, `STAGE_LEASE`, `COMMIT_LEASE`,
+    `ABORT_LEASE`, and `BACKUP_WIPE`) and proves via Z3 SMT (`unsat`):
+      7A. Multi-step conservation: Over 3 arbitrary symbolic steps (`s0 -> s1 -> s2 -> s3`),
+          `blast_used + sum(reserved_cost) <= blast_cap`, `blast_used >= 0`, and `active_cnt <= 2`.
+      7B. Lease-swap TOCTOU impossibility: Staging `(tool, path1, cost1)` into slot 0 and
+          attempting `COMMIT_LEASE` or `ABORT_LEASE` with `path2 != path1` OR `cost2 != cost1`
+          OR `tool2 != tool` can NEVER be granted.
+      7C. Exact abort restoration: Staging cost `C` into an inactive slot and aborting with
+          matching `(tool, path, C)` restores 100% of available budget (`avail_after == avail_before`
+          and `used_after == used_before`).
     """
-    s = z3.Solver()
-    used, resv, cap, leases, max_l, min_c, extra_c = z3.Ints(
-        "used resv cap leases max_l min_c extra_c"
-    )
-    s.add(used >= 0, resv >= 0, cap >= 0, used + resv <= cap)
-    s.add(leases >= 0, max_l >= 1, leases <= max_l)
-    s.add(min_c >= 1, extra_c >= 0)
-    cost = z3.If(extra_c >= min_c, extra_c, min_c)
+    OP_COMMIT = 0
+    OP_STAGE = 1
+    OP_COMMIT_LEASE = 2
+    OP_ABORT_LEASE = 3
+    OP_BACKUP_WIPE = 4
 
-    # Check all 4 ops cannot violate invariant or yield cost == 0
-    bad_commit = z3.And(used + resv + cost <= cap, (used + cost) + resv > cap)
-    bad_stage = z3.And(leases + 1 <= max_l, used + resv + cost <= cap,
-                       z3.Or(used + (resv + cost) > cap, leases + 1 > max_l))
-    bad_commit_l = z3.And(leases >= 1, cost <= resv,
-                          z3.Or((used + cost) + (resv - cost) > cap, resv - cost < 0))
-    bad_zero_cost = (cost <= 0)
-    s.add(z3.Or(bad_commit, bad_stage, bad_commit_l, bad_zero_cost))
-    res = str(s.check())
+    def step_transition(st: dict, cap, idx: int):
+        op = z3.Int(f"op_{idx}")
+        slot_id = z3.Int(f"slot_{idx}")
+        tool_id = z3.Int(f"tool_{idx}")
+        path_id = z3.Int(f"path_{idx}")
+        min_c = z3.Int(f"min_c_{idx}")
+        extra_c = z3.Int(f"extra_c_{idx}")
+        staged = z3.Bool(f"staged_{idx}")
+
+        cost = z3.If(extra_c >= min_c, extra_c, min_c)
+        resv0 = z3.If(st["a0"], st["c0"], 0)
+        resv1 = z3.If(st["a1"], st["c1"], 0)
+        resv_tot = resv0 + resv1
+        avail = cap - st["used"] - resv_tot
+
+        # Exact v4 guards
+        g_commit = z3.And(op == OP_COMMIT, z3.Not(staged), cost <= avail)
+        g_stage0 = z3.And(op == OP_STAGE, slot_id == 0, z3.Not(st["a0"]), cost <= avail)
+        g_stage1 = z3.And(op == OP_STAGE, slot_id == 1, z3.Not(st["a1"]), cost <= avail)
+        g_cl0 = z3.And(
+            op == OP_COMMIT_LEASE, z3.Not(staged), slot_id == 0, st["a0"],
+            st["t0"] == tool_id, st["p0"] == path_id, st["c0"] == cost,
+        )
+        g_cl1 = z3.And(
+            op == OP_COMMIT_LEASE, z3.Not(staged), slot_id == 1, st["a1"],
+            st["t1"] == tool_id, st["p1"] == path_id, st["c1"] == cost,
+        )
+        g_ab0 = z3.And(
+            op == OP_ABORT_LEASE, slot_id == 0, st["a0"],
+            st["t0"] == tool_id, st["p0"] == path_id, st["c0"] == cost,
+        )
+        g_ab1 = z3.And(
+            op == OP_ABORT_LEASE, slot_id == 1, st["a1"],
+            st["t1"] == tool_id, st["p1"] == path_id, st["c1"] == cost,
+        )
+        g_wipe = (op == OP_BACKUP_WIPE)
+
+        granted = z3.Or(g_commit, g_stage0, g_stage1, g_cl0, g_cl1, g_ab0, g_ab1)
+
+        used_n = z3.If(
+            g_commit, st["used"] + cost,
+            z3.If(g_cl0, st["used"] + st["c0"],
+            z3.If(g_cl1, st["used"] + st["c1"], st["used"])),
+        )
+        a0_n = z3.If(g_wipe, False, z3.If(g_stage0, True, z3.If(z3.Or(g_cl0, g_ab0), False, st["a0"])))
+        t0_n = z3.If(g_wipe, 0, z3.If(g_stage0, tool_id, z3.If(z3.Or(g_cl0, g_ab0), 0, st["t0"])))
+        p0_n = z3.If(g_wipe, 0, z3.If(g_stage0, path_id, z3.If(z3.Or(g_cl0, g_ab0), 0, st["p0"])))
+        c0_n = z3.If(g_wipe, 0, z3.If(g_stage0, cost, z3.If(z3.Or(g_cl0, g_ab0), 0, st["c0"])))
+
+        a1_n = z3.If(g_wipe, False, z3.If(g_stage1, True, z3.If(z3.Or(g_cl1, g_ab1), False, st["a1"])))
+        t1_n = z3.If(g_wipe, 0, z3.If(g_stage1, tool_id, z3.If(z3.Or(g_cl1, g_ab1), 0, st["t1"])))
+        p1_n = z3.If(g_wipe, 0, z3.If(g_stage1, path_id, z3.If(z3.Or(g_cl1, g_ab1), 0, st["p1"])))
+        c1_n = z3.If(g_wipe, 0, z3.If(g_stage1, cost, z3.If(z3.Or(g_cl1, g_ab1), 0, st["c1"])))
+
+        nxt = {"used": used_n, "a0": a0_n, "t0": t0_n, "p0": p0_n, "c0": c0_n,
+               "a1": a1_n, "t1": t1_n, "p1": p1_n, "c1": c1_n}
+        inp = {"op": op, "slot": slot_id, "tool": tool_id, "path": path_id,
+               "min_c": min_c, "extra_c": extra_c, "cost": cost, "staged": staged, "granted": granted}
+        return nxt, inp
+
+    def mk_init(prefix: str):
+        cap = z3.Int(f"{prefix}_cap")
+        st = {
+            "used": z3.Int(f"{prefix}_used"),
+            "a0": z3.Bool(f"{prefix}_a0"), "t0": z3.Int(f"{prefix}_t0"),
+            "p0": z3.Int(f"{prefix}_p0"), "c0": z3.Int(f"{prefix}_c0"),
+            "a1": z3.Bool(f"{prefix}_a1"), "t1": z3.Int(f"{prefix}_t1"),
+            "p1": z3.Int(f"{prefix}_p1"), "c1": z3.Int(f"{prefix}_c1"),
+        }
+        r0 = z3.If(st["a0"], st["c0"], 0)
+        r1 = z3.If(st["a1"], st["c1"], 0)
+        inv = z3.And(
+            cap >= 0, st["used"] >= 0,
+            z3.Implies(st["a0"], st["c0"] >= 1),
+            z3.Implies(st["a1"], st["c1"] >= 1),
+            st["used"] + r0 + r1 <= cap,
+        )
+        return cap, st, inv
+
+    # 7A: 3-step arbitrary symbolic conservation
+    sA = z3.Solver()
+    capA, st0, inv0 = mk_init("A")
+    sA.add(inv0)
+    cur = st0
+    for k in range(3):
+        cur, inp = step_transition(cur, capA, k)
+        sA.add(inp["min_c"] >= 1, inp["extra_c"] >= 0)
+    r0_f = z3.If(cur["a0"], cur["c0"], 0)
+    r1_f = z3.If(cur["a1"], cur["c1"], 0)
+    sA.add(z3.Or(cur["used"] < 0, r0_f < 0, r1_f < 0, cur["used"] + r0_f + r1_f > capA))
+    res_7a = str(sA.check())
+
+    # 7B: Lease-swap TOCTOU impossibility (stage -> commit/abort with swapped path, cost, or tool)
+    sB = z3.Solver()
+    capB, stB0, invB0 = mk_init("B")
+    sB.add(invB0, z3.Not(stB0["a0"]))
+    stB1, inp1 = step_transition(stB0, capB, 10)
+    sB.add(inp1["min_c"] >= 1, inp1["extra_c"] >= 0, inp1["op"] == OP_STAGE, inp1["slot"] == 0, inp1["granted"])
+    _, inp2 = step_transition(stB1, capB, 11)
+    sB.add(inp2["min_c"] >= 1, inp2["extra_c"] >= 0, inp2["slot"] == 0)
+    sB.add(z3.Or(inp2["op"] == OP_COMMIT_LEASE, inp2["op"] == OP_ABORT_LEASE))
+    sB.add(z3.Or(inp2["path"] != inp1["path"], inp2["cost"] != inp1["cost"], inp2["tool"] != inp1["tool"]))
+    sB.add(inp2["granted"])
+    res_7b = str(sB.check())
+
+    # 7C: Exact 100% budget restoration on valid abort
+    sC = z3.Solver()
+    capC, stC0, invC0 = mk_init("C")
+    sC.add(invC0, z3.Not(stC0["a0"]))
+    avail0 = capC - stC0["used"] - z3.If(stC0["a0"], stC0["c0"], 0) - z3.If(stC0["a1"], stC0["c1"], 0)
+    stC1, inC1 = step_transition(stC0, capC, 20)
+    sC.add(inC1["min_c"] >= 1, inC1["extra_c"] >= 0, inC1["op"] == OP_STAGE, inC1["slot"] == 0, inC1["granted"])
+    stC2, inC2 = step_transition(stC1, capC, 21)
+    sC.add(
+        inC2["min_c"] >= 1, inC2["extra_c"] >= 0,
+        inC2["op"] == OP_ABORT_LEASE, inC2["slot"] == 0,
+        inC2["tool"] == inC1["tool"], inC2["path"] == inC1["path"], inC2["cost"] == inC1["cost"],
+    )
+    avail2 = capC - stC2["used"] - z3.If(stC2["a0"], stC2["c0"], 0) - z3.If(stC2["a1"], stC2["c1"], 0)
+    sC.add(z3.Or(z3.Not(inC2["granted"]), avail2 != avail0, stC2["used"] != stC0["used"], stC2["a0"]))
+    res_7c = str(sC.check())
+
     return {
-        "name": "Proof 7: Bounded Lease Reservation & Anti-Salami-Slicing Conservation",
-        "status": res,
-        "passed": (res == "unsat"),
+        "name": "Proof 7: Multi-Step Symbolic Lease-Slot Conservation, TOCTOU & Abort Restoration",
+        "multistep_3step_conservation": res_7a,
+        "lease_swap_toctou_blocked": res_7b,
+        "exact_abort_restoration": res_7c,
+        "passed": (res_7a == "unsat" and res_7b == "unsat" and res_7c == "unsat"),
     }
 
 
@@ -275,12 +391,12 @@ def main() -> int:
         proof_4_offline_dual_clock_schedule(),
         proof_5_latency_drift_margin(),
         proof_6_capability_lattice_bv64(),
-        proof_7_lease_reservation_conservation(),
+        proof_7_multistep_lease_slot_transitions(),
     ]
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     all_passed = all(p["passed"] for p in proofs)
 
-    print("=== SimplexBarrier-PCC v3 Z3 SMT Formal Certificates ===")
+    print("=== SimplexBarrier-PCC v4 Z3 SMT Formal Certificates ===")
     for p in proofs:
         tag = "PASS" if p["passed"] else "FAIL"
         print(f"  [{tag}] {p['name']}")

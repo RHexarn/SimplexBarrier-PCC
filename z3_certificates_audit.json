@@ -1,7 +1,7 @@
 {
   "z3_version": "5.5.0",
   "all_passed": true,
-  "elapsed_ms": 1043.73,
+  "elapsed_ms": 1693.08,
   "proofs": [
     {
       "name": "Proof 1: Outward-Quantized Floor-CBF Real-Bridge Soundness",
@@ -14,7 +14,7 @@
       "passed": true
     },
     {
-      "name": "Proof 3: C99 Active+Backup Overflow Freedom, Domain Clamping & uint64 Split-Mul",
+      "name": "Proof 3: C99 Actuator+Backup Overflow Freedom, h_meas_q & uint64 Split-Mul",
       "bv_active_backup_clamp": "unsat",
       "split_floor_mul": "unsat",
       "farkas_product_bound": "unsat",
@@ -28,8 +28,8 @@
         "read_cfg": 0,
         "canon_path": 1,
         "ctrl_actuate": 1,
-        "stage_alias": 5,
-        "stage_pay": 3,
+        "stage_alias": 3,
+        "stage_pay": 5,
         "audit_commit": 7
       },
       "passed": true
@@ -45,8 +45,10 @@
       "passed": true
     },
     {
-      "name": "Proof 7: Bounded Lease Reservation & Anti-Salami-Slicing Conservation",
-      "status": "unsat",
+      "name": "Proof 7: Multi-Step Symbolic Lease-Slot Conservation, TOCTOU & Abort Restoration",
+      "multistep_3step_conservation": "unsat",
+      "lease_swap_toctou_blocked": "unsat",
+      "exact_abort_restoration": "unsat",
       "passed": true
     }
   ]

@@ -1,7 +1,12 @@
 /*
- * SimplexBarrier-PCC v3 — Strict ISO C99 Unit Suite, Differential Oracle & Latency Benchmark
+ * SimplexBarrier-PCC v4 — Strict ISO C99 Unit Suite, Differential Oracle & Latency Benchmark
  * ==========================================================================================
- * Covers EVERY Round-1 AND Round-2 Hostile Audit regression (Neon N-C1..N2-M2 + Helium C1..R2-M2).
+ * Covers ALL Round-1, Round-2 AND Independent Cleanroom Audit (v4) regressions:
+ *   - Claude PoC #1: Unbounded `u_q = 2^60` actuator inflation & sensor-anchored `h_meas_q`
+ *   - Claude PoC #2: Fail-safe backup (`u_exec_q = u_backup_q`, `mode = BACKUP`, leases aborted)
+ *                    on `d_actual_q > d_env_q`, `h_meas_q < 0`, `s->h_q < 0`, or corrupt `mode`
+ *   - Claude PoC #3: Lease-swap TOCTOU (`/safe/a.txt` -> `/safe/other.db` or cost mismatch)
+ *   - POSIX case-preservation when `case_insensitive = false`
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -24,7 +29,6 @@ static void test_unit_and_regressions(void) {
         { .tool_id = 2u, .req_cap = 0x02ULL, .min_cost = 50u,  .is_irreversible = true,  .requires_path = true  },
         { .tool_id = 3u, .req_cap = 0x04ULL, .min_cost = 200u, .is_irreversible = true,  .requires_path = false }
     };
-    /* All alias targets pre-canonicalized (zero `..` anywhere!) */
     const sb_alias_entry_t aliases[] = {
         { "/safe/tmp_link", "/prod/db" },
         { "/safe/ssl_link", "/etc/ssl" },
@@ -41,6 +45,8 @@ static void test_unit_and_regressions(void) {
     sb_policy_t pol = {
         .alpha_lo_q        = q32_floor(0.25),
         .d_max_q           = q32_ceil(0.38),
+        .u_min_q           = q32_floor(-1.00),
+        .u_max_q           = q32_floor(1.00),
         .u_backup_q        = q32_floor(0.50),
         .h_backup_q        = q32_ceil(0.55),
         .a1                = 2,
@@ -58,11 +64,15 @@ static void test_unit_and_regressions(void) {
     };
     assert(sb_policy_valid(&pol));
 
-    /* Regression N2-H1, R2-M1, N2-M2: Policy validation rejects `..` in alias target,
-     * duplicate case-folded alias keys, duplicate tool_id, and min_cost == 0 on irreversible tool! */
-    const sb_alias_entry_t dotdot_alias[] = { { "/safe/l1", "/safe/l2/../ok" } };
+    /* Policy validation: actuator bounds, `..` in alias target, duplicate folded alias, zero min_cost */
     sb_policy_t bad_pol = pol;
-    bad_pol.aliases = dotdot_alias; bad_pol.n_aliases = 1u;
+    bad_pol.u_max_q = q32_floor(0.40); /* < u_backup_q */
+    assert(!sb_policy_valid(&bad_pol));
+    bad_pol = pol; bad_pol.u_min_q = q32_floor(0.60); /* > u_backup_q */
+    assert(!sb_policy_valid(&bad_pol));
+
+    const sb_alias_entry_t dotdot_alias[] = { { "/safe/l1", "/safe/l2/../ok" } };
+    bad_pol = pol; bad_pol.aliases = dotdot_alias; bad_pol.n_aliases = 1u;
     assert(!sb_policy_valid(&bad_pol));
 
     const sb_alias_entry_t dup_ci_alias[] = { { "/safe/a", "/safe/b" }, { "/safe/A", "/vault" } };
@@ -83,7 +93,7 @@ static void test_unit_and_regressions(void) {
     bad_pol = pol; bad_pol.dwell_max = 0u;
     assert(!sb_policy_valid(&bad_pol));
 
-    /* Regression C2, H1, H2, M3: Hardened Galois Canonicalizer (33 attacks + 3 benign) */
+    /* Hardened Galois Canonicalizer (33 attacks + case preservation on POSIX) */
     char canon[SB_MAX_PATH];
     const char *bad_paths[] = {
         "/safe/../prod/db", "/safe/tmp_link/../secret", "/safe/ssl_link/../passwd",
@@ -106,82 +116,153 @@ static void test_unit_and_regressions(void) {
     assert(!sb_galois_canonicalize("/safe/tmp_link", 14u, NULL, 5u, "/safe/", true, canon, sizeof(canon)));
     assert(sb_galois_canonicalize("/safe/ok_link", 13u, aliases, n_aliases, "/safe/", true, canon, sizeof(canon)));
     assert(strcmp(canon, "/safe/reports/q4.json") == 0);
+    /* Original case preserved even when `case_insensitive = true` (POSIX-safe!) */
+    assert(sb_galois_canonicalize("/safe/Report_Q4.JSON", 20u, aliases, n_aliases, "/safe/", true, canon, sizeof(canon)));
+    assert(strcmp(canon, "/safe/Report_Q4.JSON") == 0);
+    assert(sb_galois_canonicalize("/safe/Report_Q4.JSON", 20u, aliases, n_aliases, "/safe/", false, canon, sizeof(canon)));
+    assert(strcmp(canon, "/safe/Report_Q4.JSON") == 0);
 
-    /* Regression N2-C2 / R2-H1: Slot-Indexed Lease Integrity (Zero Orphan Freeze, Zero Cross-Tool Hijack,
-     * Zero STAGE+Narrow Desync, Explicit `leases_aborted` Signaling, Real `is_irreversible` Semantics!) */
+    /* ========================================================================
+     * CLAUDE PoC #1 REGRESSION: Unbounded u_q = 2^60 inflation & h_meas_q anchor
+     * ======================================================================== */
     sb_state_t st;
     sb_state_init(&st, q32_floor(0.80), 0x03ULL);
     sb_sensor_ctx_t ctx = {
+        .h_meas_q = q32_floor(0.80),
         .d_env_q = q32_ceil(0.05), .d_actual_q = q32_ceil(0.02),
         .x1_hi = 100, .x2_hi = 100, .e_process_trig = false, .soft_stage = false
     };
-    sb_proposal_t p_stage = {
-        .tool_id = 2u, .raw_path = "/safe/ok.txt", .raw_path_len = 12u,
-        .u_q = 0, .farkas_lam0 = 1, .farkas_lam1 = 2, .farkas_lam2 = 3,
-        .atten_cap_mask = 0x03ULL, .extra_cost = 1000u, .lease_id = 0u, .op = SB_OP_STAGE_LEASE
+    sb_proposal_t p_inflate = {
+        .tool_id = 1u, .raw_path = "/safe/ok.txt", .raw_path_len = 12u,
+        .u_q = SB_DOMAIN_LIMIT_Q32, /* 2^60 attack! */
+        .farkas_lam0 = 1, .farkas_lam1 = 2, .farkas_lam2 = 3,
+        .atten_cap_mask = 0x03ULL, .extra_cost = 0u, .lease_id = 0u, .op = SB_OP_COMMIT
     };
-    /* 1. Stage full 1000 in slot 0 */
+    sb_exec_grant_t g_inf = sb_shield_step(&pol, &st, &ctx, &p_inflate);
+    assert(!g_inf.discrete_granted && g_inf.continuous_used_backup);
+    assert(g_inf.reason == SB_ERR_DOMAIN && g_inf.u_exec_q == pol.u_backup_q);
+    assert(st.mode == SB_MODE_BACKUP);
+
+    /* Even if internal st.h_q were stale/high, trusted ctx.h_meas_q = 0.0 anchors the CBF check! */
+    sb_state_init(&st, q32_floor(100.0), 0x03ULL);
+    sb_sensor_ctx_t ctx_low = ctx; ctx_low.h_meas_q = 0;
+    sb_proposal_t p_neg_u = p_inflate; p_neg_u.u_q = q32_floor(-0.01);
+    sb_exec_grant_t g_anch = sb_shield_step(&pol, &st, &ctx_low, &p_neg_u);
+    assert(!g_anch.discrete_granted && g_anch.continuous_used_backup && g_anch.reason == SB_ERR_CBF);
+
+    /* ========================================================================
+     * CLAUDE PoC #2 REGRESSION: Fail-safe backup on d_actual > d_env or h < 0
+     * ======================================================================== */
+    sb_state_init(&st, q32_floor(0.80), 0x03ULL);
+    sb_proposal_t p_stage = {
+        .tool_id = 2u, .raw_path = "/safe/a.txt", .raw_path_len = 11u,
+        .u_q = 0, .farkas_lam0 = 1, .farkas_lam1 = 2, .farkas_lam2 = 3,
+        .atten_cap_mask = 0x03ULL, .extra_cost = 500u, .lease_id = 0u, .op = SB_OP_STAGE_LEASE
+    };
+    assert(sb_shield_step(&pol, &st, &ctx, &p_stage).discrete_granted);
+    assert(st.leases[0].active);
+
+    /* Inject d_actual_q > d_env_q: MUST enter BACKUP, abort leases, output u_backup_q (NEVER 0!) */
+    sb_sensor_ctx_t ctx_oob = ctx;
+    ctx_oob.d_env_q = q32_ceil(0.10);
+    ctx_oob.d_actual_q = q32_ceil(0.35);
+    sb_proposal_t p_ok_read = p_stage; p_ok_read.tool_id = 1u; p_ok_read.op = SB_OP_COMMIT;
+    sb_exec_grant_t g_oob = sb_shield_step(&pol, &st, &ctx_oob, &p_ok_read);
+    assert(!g_oob.discrete_granted && g_oob.continuous_used_backup);
+    assert(g_oob.reason == SB_ERR_INVALID_SENSOR && g_oob.u_exec_q == pol.u_backup_q);
+    assert(g_oob.leases_aborted && !st.leases[0].active);
+    assert(st.mode == SB_MODE_BACKUP && st.clean_streak == 0u);
+
+    /* Inject negative st.h_q < 0: MUST enter BACKUP and output u_backup_q (NEVER 0!) */
+    sb_state_init(&st, -100, 0x03ULL);
+    sb_exec_grant_t g_negh = sb_shield_step(&pol, &st, &ctx, &p_ok_read);
+    assert(!g_negh.discrete_granted && g_negh.continuous_used_backup);
+    assert(g_negh.reason == SB_ERR_INVALID_STATE && g_negh.u_exec_q == pol.u_backup_q);
+    assert(st.mode == SB_MODE_BACKUP && st.h_q >= 0);
+
+    /* Inject negative ctx.h_meas_q < 0: MUST enter BACKUP and output u_backup_q */
+    sb_state_init(&st, q32_floor(0.80), 0x03ULL);
+    sb_sensor_ctx_t ctx_neg_h = ctx; ctx_neg_h.h_meas_q = -50;
+    sb_exec_grant_t g_negm = sb_shield_step(&pol, &st, &ctx_neg_h, &p_ok_read);
+    assert(!g_negm.discrete_granted && g_negm.continuous_used_backup);
+    assert(g_negm.reason == SB_ERR_INVALID_SENSOR && g_negm.u_exec_q == pol.u_backup_q);
+    assert(st.mode == SB_MODE_BACKUP && st.h_q == 0);
+
+    /* ========================================================================
+     * CLAUDE PoC #3 REGRESSION: Lease-swap TOCTOU (path & cost binding!)
+     * ======================================================================== */
+    sb_state_init(&st, q32_floor(0.80), 0x03ULL);
+    p_stage.extra_cost = 1000u;
     sb_exec_grant_t g1 = sb_shield_step(&pol, &st, &ctx, &p_stage);
     assert(g1.discrete_granted && g1.lease_id == 0u && g1.eff_cost == 1000u);
-    assert(st.leases[0].active && st.leases[0].reserved_cost == 1000u);
+    assert(st.leases[0].active && strcmp(st.leases[0].canon_path, "/safe/a.txt") == 0);
 
-    /* 2. Cross-tool abort/commit MUST fail (tool_id=1 != slot.tool_id=2) */
-    sb_proposal_t p_xtool = p_stage;
-    p_xtool.tool_id = 1u; p_xtool.op = SB_OP_ABORT_LEASE;
-    sb_exec_grant_t gx = sb_shield_step(&pol, &st, &ctx, &p_xtool);
-    assert(!gx.discrete_granted && gx.reason == SB_ERR_LEASE_STATE);
+    /* 3a. Path swap `/safe/a.txt` -> `/safe/other.db` MUST FAIL! */
+    sb_proposal_t p_swap_path = p_stage;
+    p_swap_path.raw_path = "/safe/other.db"; p_swap_path.raw_path_len = 14u;
+    p_swap_path.op = SB_OP_COMMIT_LEASE;
+    sb_exec_grant_t gsp = sb_shield_step(&pol, &st, &ctx, &p_swap_path);
+    assert(!gsp.discrete_granted && gsp.reason == SB_ERR_LEASE_STATE && st.leases[0].active);
 
-    /* 3. Abort slot 0 with extra_cost=1 MUST restore ALL 1000 (ZERO orphan $999 freeze!) */
-    sb_proposal_t p_ab = p_stage;
-    p_ab.extra_cost = 1u; p_ab.op = SB_OP_ABORT_LEASE;
+    /* 3b. Cost mismatch `extra_cost = 50 != 1000` on COMMIT_LEASE & ABORT_LEASE MUST FAIL! */
+    sb_proposal_t p_swap_cost = p_stage;
+    p_swap_cost.extra_cost = 50u; p_swap_cost.op = SB_OP_COMMIT_LEASE;
+    assert(sb_shield_step(&pol, &st, &ctx, &p_swap_cost).reason == SB_ERR_LEASE_STATE);
+    p_swap_cost.op = SB_OP_ABORT_LEASE;
+    assert(sb_shield_step(&pol, &st, &ctx, &p_swap_cost).reason == SB_ERR_LEASE_STATE);
+    assert(st.leases[0].active);
+
+    /* 3c. Cross-tool abort MUST FAIL! */
+    sb_proposal_t p_xtool = p_stage; p_xtool.tool_id = 1u; p_xtool.op = SB_OP_ABORT_LEASE;
+    assert(sb_shield_step(&pol, &st, &ctx, &p_xtool).reason == SB_ERR_LEASE_STATE);
+
+    /* 3d. Exact match (tool=2, path="/safe/a.txt", cost=1000) ABORT restores 100% budget! */
+    sb_proposal_t p_ab = p_stage; p_ab.op = SB_OP_ABORT_LEASE;
     sb_exec_grant_t gab = sb_shield_step(&pol, &st, &ctx, &p_ab);
     assert(gab.discrete_granted && gab.eff_cost == 1000u && !st.leases[0].active);
-    /* Verify full 1000 is immediately available again! */
     sb_proposal_t p_comm = p_stage; p_comm.op = SB_OP_COMMIT;
     sb_exec_grant_t gfull = sb_shield_step(&pol, &st, &ctx, &p_comm);
     assert(gfull.discrete_granted && gfull.eff_cost == 1000u && st.blast_used == 1000u);
 
-    /* 4. STAGE_LEASE + capability narrowing MUST fail closed (blocks STAGE+Narrow desync!) */
+    /* 4. STAGE_LEASE + narrowing blocked; valid narrowing aborts active lease with leases_aborted=true */
     sb_state_init(&st, q32_floor(0.80), 0x03ULL);
-    sb_proposal_t p_sn = p_stage;
-    p_sn.atten_cap_mask = 0x02ULL;
-    sb_exec_grant_t gsn = sb_shield_step(&pol, &st, &ctx, &p_sn);
-    assert(!gsn.discrete_granted && gsn.reason == SB_ERR_LEASE_STATE);
-
-    /* 5. Capability narrowing on valid read tool clears active lease AND sets `leases_aborted = true`! */
-    sb_exec_grant_t gst2 = sb_shield_step(&pol, &st, &ctx, &p_stage);
-    assert(gst2.discrete_granted && st.leases[0].active);
-    sb_proposal_t p_read_nar = p_stage;
-    p_read_nar.tool_id = 1u; p_read_nar.op = SB_OP_COMMIT; p_read_nar.atten_cap_mask = 0x01ULL;
+    sb_proposal_t p_sn = p_stage; p_sn.atten_cap_mask = 0x02ULL;
+    assert(sb_shield_step(&pol, &st, &ctx, &p_sn).reason == SB_ERR_LEASE_STATE);
+    assert(sb_shield_step(&pol, &st, &ctx, &p_stage).discrete_granted && st.leases[0].active);
+    sb_proposal_t p_read_nar = p_stage; p_read_nar.tool_id = 1u; p_read_nar.op = SB_OP_COMMIT; p_read_nar.atten_cap_mask = 0x01ULL;
     sb_exec_grant_t gnar = sb_shield_step(&pol, &st, &ctx, &p_read_nar);
     assert(gnar.discrete_granted && gnar.leases_aborted && !st.leases[0].active && st.blast_used == 0u);
 
-    /* 6. Real `is_irreversible` semantics: in LEASE_STAGED, reversible read (tool 1) SUCCEEDS with 0 blast,
-     *    while irreversible commit (tool 2) FAILS with SB_ERR_LEASE_STAGE! */
+    /* 5. Real `is_irreversible` semantics in LEASE_STAGED */
     sb_state_init(&st, q32_floor(0.80), 0x03ULL);
     st.mode = SB_MODE_LEASE_STAGED;
     sb_proposal_t p_read = p_stage; p_read.tool_id = 1u; p_read.op = SB_OP_COMMIT;
     sb_exec_grant_t grd = sb_shield_step(&pol, &st, &ctx, &p_read);
     assert(grd.discrete_granted && grd.eff_cost == 0u && st.blast_used == 0u);
     st.mode = SB_MODE_LEASE_STAGED;
-    sb_exec_grant_t girr = sb_shield_step(&pol, &st, &ctx, &p_comm);
-    assert(!girr.discrete_granted && girr.reason == SB_ERR_LEASE_STAGE);
+    assert(sb_shield_step(&pol, &st, &ctx, &p_comm).reason == SB_ERR_LEASE_STAGE);
 
-    /* 7. Overflow freedom near 2^60 + INT64_MIN sensor rejection + corrupt mode=99 fail-closed */
-    sb_policy_t pol_max = pol; pol_max.u_backup_q = SB_DOMAIN_LIMIT_Q32; pol_max.d_max_q = 0;
+    /* 6. Overflow freedom near 2^60 + INT64_MIN sensor fail-safe + corrupt mode=99 fail-safe */
+    sb_policy_t pol_max = pol;
+    pol_max.u_backup_q = SB_DOMAIN_LIMIT_Q32; pol_max.u_max_q = SB_DOMAIN_LIMIT_Q32; pol_max.d_max_q = 0;
     sb_state_init(&st, SB_DOMAIN_LIMIT_Q32 - 5, 0x03ULL);
     st.mode = SB_MODE_BACKUP;
-    sb_sensor_ctx_t ctx_ovf = { .d_env_q = 0, .d_actual_q = 0, .x1_hi = 100, .x2_hi = 100, .e_process_trig = true, .soft_stage = false };
+    sb_sensor_ctx_t ctx_ovf = { .h_meas_q = SB_DOMAIN_LIMIT_Q32 - 5, .d_env_q = 0, .d_actual_q = 0,
+                                .x1_hi = 100, .x2_hi = 100, .e_process_trig = true, .soft_stage = false };
     for (int k = 0; k < 40; k++) {
+        ctx_ovf.h_meas_q = st.h_q;
         (void)sb_shield_step(&pol_max, &st, &ctx_ovf, &p_read);
         assert(st.h_q >= 0 && st.h_q <= SB_DOMAIN_LIMIT_Q32);
     }
     ctx_ovf.d_actual_q = INT64_MIN;
-    assert(sb_shield_step(&pol, &st, &ctx_ovf, &p_read).reason == SB_ERR_INVALID_SENSOR);
-    st.mode = (sb_mode_t)99;
-    assert(sb_shield_step(&pol, &st, &ctx, &p_read).reason == SB_ERR_INVALID_STATE);
+    sb_exec_grant_t g_imin = sb_shield_step(&pol, &st, &ctx_ovf, &p_read);
+    assert(g_imin.reason == SB_ERR_INVALID_SENSOR && g_imin.u_exec_q == pol.u_backup_q && st.mode == SB_MODE_BACKUP);
 
-    printf("[PASS] All v3 C99 invariants, 33 Galois attacks, slot-lease integrity, policy checks & overflow regressions passed.\n");
+    st.mode = (sb_mode_t)99;
+    sb_exec_grant_t g_cm = sb_shield_step(&pol, &st, &ctx, &p_read);
+    assert(g_cm.reason == SB_ERR_INVALID_STATE && g_cm.u_exec_q == pol.u_backup_q && st.mode == SB_MODE_BACKUP);
+
+    printf("[PASS] All v4 C99 invariants, 33 Galois attacks, 3 Claude PoC regressions (u_q=2^60, d_actual>d_env/h<0 fail-safe, lease-swap TOCTOU) & overflow checks passed.\n");
 }
 
 static int cmp_u64(const void *a, const void *b) {
@@ -211,8 +292,10 @@ static void run_c99_latency_benchmarks(void) {
     };
 
     sb_policy_t pol_typ = {
-        .alpha_lo_q = q32_floor(0.25), .d_max_q = q32_ceil(0.38), .u_backup_q = q32_floor(0.50),
-        .h_backup_q = q32_ceil(0.55), .a1 = 2, .a2 = 3, .b_safe = 1000,
+        .alpha_lo_q = q32_floor(0.25), .d_max_q = q32_ceil(0.38),
+        .u_min_q = q32_floor(-1.00), .u_max_q = q32_floor(1.00),
+        .u_backup_q = q32_floor(0.50), .h_backup_q = q32_ceil(0.55),
+        .a1 = 2, .a2 = 3, .b_safe = 1000,
         .blast_cap = 1000000000ULL, .max_staged_leases = 4u, .dwell_max = 3u,
         .tools = tools, .n_tools = 1u, .aliases = aliases_typ, .n_aliases = 2u,
         .allowed_prefix = "/safe/", .case_insensitive = true
@@ -221,6 +304,7 @@ static void run_c99_latency_benchmarks(void) {
     pol_wc.aliases = aliases_wc; pol_wc.n_aliases = 8u;
 
     sb_sensor_ctx_t ctx = {
+        .h_meas_q = q32_floor(0.75),
         .d_env_q = q32_ceil(0.05), .d_actual_q = q32_ceil(0.02),
         .x1_hi = 100, .x2_hi = 100, .e_process_trig = false, .soft_stage = false
     };
@@ -293,8 +377,10 @@ static void run_diff_step_oracle(void) {
     };
 
     sb_policy_t p = {
-        .alpha_lo_q = q32_floor(0.25), .d_max_q = q32_ceil(0.38), .u_backup_q = q32_floor(0.50),
-        .h_backup_q = q32_ceil(0.55), .a1 = 2, .a2 = 3, .b_safe = 1000,
+        .alpha_lo_q = q32_floor(0.25), .d_max_q = q32_ceil(0.38),
+        .u_min_q = q32_floor(-1.00), .u_max_q = q32_floor(1.00),
+        .u_backup_q = q32_floor(0.50), .h_backup_q = q32_ceil(0.55),
+        .a1 = 2, .a2 = 3, .b_safe = 1000,
         .blast_cap = 1000u, .max_staged_leases = 4u, .dwell_max = 3u,
         .tools = tools, .n_tools = 2u, .aliases = aliases, .n_aliases = 5u,
         .allowed_prefix = "/safe/", .case_insensitive = true
@@ -307,22 +393,30 @@ static void run_diff_step_oracle(void) {
     int sl0_a, sl1_a;
     uint32_t sl0_tid, sl1_tid;
     uint64_t sl0_cost, sl1_cost;
-    char path_buf[SB_MAX_PATH];
+    char sl0_path[SB_MAX_PATH], sl1_path[SB_MAX_PATH], path_buf[SB_MAX_PATH];
 
     while (scanf(
         "%" SCNd64 " %" SCNu64 " %" SCNu64 " %d %" SCNu32 " "
-        "%d %" SCNu32 " %" SCNu64 " %d %" SCNu32 " %" SCNu64 " "
-        "%" SCNd64 " %" SCNd64 " %" SCNd64 " %" SCNd64 " %d %d "
+        "%d %" SCNu32 " %" SCNu64 " %255s %d %" SCNu32 " %" SCNu64 " %255s "
+        "%" SCNd64 " %" SCNd64 " %" SCNd64 " %" SCNd64 " %" SCNd64 " %d %d "
         "%" SCNu32 " %255s %" SCNd64 " %" SCNd64 " %" SCNd64 " %" SCNd64 " %" SCNu64 " %" SCNu64 " %" SCNu32 " %d",
         &s.h_q, &s.cap_mask, &s.blast_used, &mode_i, &s.clean_streak,
-        &sl0_a, &sl0_tid, &sl0_cost, &sl1_a, &sl1_tid, &sl1_cost,
-        &ctx.d_env_q, &ctx.d_actual_q, &ctx.x1_hi, &ctx.x2_hi, &etrig_i, &soft_i,
+        &sl0_a, &sl0_tid, &sl0_cost, sl0_path, &sl1_a, &sl1_tid, &sl1_cost, sl1_path,
+        &ctx.h_meas_q, &ctx.d_env_q, &ctx.d_actual_q, &ctx.x1_hi, &ctx.x2_hi, &etrig_i, &soft_i,
         &prop.tool_id, path_buf, &prop.u_q, &prop.farkas_lam0, &prop.farkas_lam1, &prop.farkas_lam2,
         &prop.atten_cap_mask, &prop.extra_cost, &prop.lease_id, &op_i
-    ) == 27) {
+    ) == 30) {
         memset(s.leases, 0, sizeof(s.leases));
         s.leases[0].active = (sl0_a != 0); s.leases[0].tool_id = sl0_tid; s.leases[0].reserved_cost = sl0_cost;
+        if (strcmp(sl0_path, "-") != 0) {
+            size_t l0 = strlen(sl0_path);
+            memcpy(s.leases[0].canon_path, sl0_path, l0 + 1u);
+        }
         s.leases[1].active = (sl1_a != 0); s.leases[1].tool_id = sl1_tid; s.leases[1].reserved_cost = sl1_cost;
+        if (strcmp(sl1_path, "-") != 0) {
+            size_t l1 = strlen(sl1_path);
+            memcpy(s.leases[1].canon_path, sl1_path, l1 + 1u);
+        }
         s.mode             = (sb_mode_t)mode_i;
         ctx.e_process_trig = (etrig_i != 0);
         ctx.soft_stage     = (soft_i != 0);
