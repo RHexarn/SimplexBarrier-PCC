@@ -2,7 +2,7 @@
 
 **Proof-Carrying Hybrid Runtime Safety Shield for Autonomous AI Agents & Robots — Pure ISO C99 Micro-Kernel (`0 malloc`, `0 floats`, `0 __int128`), 16 Machine-Checked Lean 4.37.1 Theorems, 7 Z3 SMT Certificates, and 7-Component Geo+Poly Anytime-Valid Ville Shift Guard.**
 
-*Project Vitruvian — explicitly differentiated from `SafeBarrier-AV` (standalone continuous AV SOS-CBF) and `agent.lean` (static discrete ACL gates) by unifying a strict 3-way trust-boundary discrete capability/Galois/slot-lease micro-kernel with exact Q32.32 floor-CBF + real 2D polytope Farkas dual checking and Dual-Clock Simplex backup/recovery.*
+*Project Vitruvian — Preprint & Release Archive (DOI): [10.5281/zenodo.25604435](https://doi.org/10.5281/zenodo.25604435) · Explicitly differentiated from `SafeBarrier-AV` (standalone continuous AV SOS-CBF) and `agent.lean` (static discrete ACL gates) by unifying a strict 3-way trust-boundary discrete capability/Galois/slot-lease micro-kernel with exact Q32.32 floor-CBF + real 2D polytope Farkas dual checking and Dual-Clock Simplex backup/recovery.*
 
 ![SimplexBarrier-PCC v3 Audit](fig1_simplex_pareto_and_trajectory.png)
 

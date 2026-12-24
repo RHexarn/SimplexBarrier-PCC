@@ -1,6 +1,6 @@
 # SimplexBarrier-PCC: Building a Sub-Microsecond, Formally Verified Safety Shield for Autonomous AI Agents—and Trying Hard to Break It
 
-**By Roy-Helge Sæternes Olsen (Vitruvian Labs)** · *Proofs & C99 Micro-Kernel: https://github.com/RHexarn/SimplexBarrier-PCC · Public "Break the Shield" CTF: https://github.com/RHexarn/SimplexBarrier-Challenge*
+**By Roy-Helge Sæternes Olsen (Vitruvian Labs)** · *Proofs & C99 Micro-Kernel: https://github.com/RHexarn/SimplexBarrier-PCC · Public "Break the Shield" CTF: https://github.com/RHexarn/SimplexBarrier-Challenge · Preprint & Archive (DOI): https://doi.org/10.5281/zenodo.25604435*
 
 ---
 
