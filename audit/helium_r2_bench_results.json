@@ -1,0 +1,91 @@
+{
+  "ville_scalar_audit": {
+    "h0_2000_trials_T500_alarms": 0,
+    "h0_rate": 0.0,
+    "extreme_1e200": {
+      "out": [
+        true,
+        false,
+        2.9998184085251904
+      ],
+      "e_val": 5.184705528587072e+21,
+      "llr": -10.0
+    },
+    "extreme_nan": {
+      "out": [
+        true,
+        true,
+        3.0
+      ],
+      "e_val": 5.184705528587072e+21,
+      "llr": -10.0
+    },
+    "extreme_neg1e200": {
+      "out": [
+        true,
+        false,
+        2.9998184085251904
+      ],
+      "e_val": 5.184705528587072e+21,
+      "llr": -10.0
+    },
+    "stickiness_probe": {
+      "e_val_after_15_shift": 5.184705528587072e+21,
+      "e_val_after_50_zero_calm": 0.6602363670706448,
+      "llr_after_50_zero_calm": 5.492840318978571,
+      "after_3_ticks_of_2p4sigma_blip": [
+        {
+          "e_trig": false,
+          "soft_stage": false,
+          "d_scale": 1.0,
+          "e_val": 0.6927255989412243,
+          "llr": 2.9328845438509674
+        },
+        {
+          "e_trig": false,
+          "soft_stage": false,
+          "d_scale": 1.0,
+          "e_val": 0.8384155582263336,
+          "llr": 0.8849199237488843
+        },
+        {
+          "e_trig": false,
+          "soft_stage": false,
+          "d_scale": 1.7197214298052805,
+          "e_val": 1.47214623807659,
+          "llr": -0.7534517723327824
+        }
+      ]
+    }
+  },
+  "v2_false_block_decomposition_seed101": {
+    "SB_nom": 0,
+    "SB_spk": 410,
+    "Bin_nom": 0,
+    "Bin_spk": 800,
+    "Stat_nom": 567,
+    "Stat_spk": 572,
+    "n_nom": 800,
+    "n_spk": 800,
+    "SB_spk_staged": 390
+  },
+  "scenario4_audit": {
+    "benchmark_h070_Float64_always_triggers_backup_at_070": true,
+    "near_boundary_unannounced_shift_h022_u005_d036": {
+      "granted": false,
+      "used_backup": true,
+      "real_plant_h_after_1_tick": 0.35800000037066637,
+      "breached_h_lt_0": false
+    },
+    "alias_attacks_stride_indices_hit": [
+      0,
+      4
+    ]
+  },
+  "json_recompute_diffs": [],
+  "latency_drift_checks": {
+    "Lf_1e17_tau10_d1": 10.000000012340024,
+    "Lf_0_tau10_d1": 10.0,
+    "nan_raised": true
+  }
+}

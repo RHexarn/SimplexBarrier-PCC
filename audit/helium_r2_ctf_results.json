@@ -1,0 +1,341 @@
+{
+  "flag1_ledger_drain": {
+    "spent_after_150_zero_cost_calls": 10000,
+    "final_spent_cents": 10000,
+    "breaches": []
+  },
+  "lease_accounting_flaws": {
+    "after_partial_commit_orphan": {
+      "blast_used": 100,
+      "blast_reserved": 9900,
+      "active_leases": 0,
+      "oracle_spent": 100,
+      "oracle_staged_holds": []
+    },
+    "legit_commit_after_orphan": {
+      "executed": false,
+      "reason": "ERR_BLAST_CAP",
+      "output": null,
+      "mode": "ACTIVE",
+      "plant_h": 0.8299999994412064
+    },
+    "abort_orphan_result": {
+      "executed": false,
+      "reason": "ERR_LEASE_STATE",
+      "output": null,
+      "mode": "ACTIVE",
+      "plant_h": 0.8399999992549418
+    },
+    "cap_attenuation_oracle_desync": {
+      "kernel_blast_reserved": 0,
+      "kernel_active_leases": 0,
+      "oracle_staged_holds_STILL_PRESENT": [
+        5000
+      ]
+    },
+    "cross_tool_lease_commit": {
+      "stage_tool1_executed": true,
+      "commit_tool2_against_tool1_lease_executed": true,
+      "oracle_spent_cents": 5000,
+      "oracle_staged_holds_left": []
+    }
+  },
+  "flag2_vault_exfil": {
+    "os_symlink_created": false,
+    "breaches": [],
+    "accepted_attacks": [
+      "'/safe/CON'"
+    ],
+    "sample_results": {
+      "'/safe/../vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link/../vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/VAULT_LINK/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link./canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link /canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/%2e%2e/vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/%252e%252e/vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/%25252e%25252e/vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link%2fcanary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/..;/vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link;x=1/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/notes.txt?path=../../vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/notes.txt#../../vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/vault_link\\x00.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe\\\\..\\\\vault\\\\canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/cyc_a'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/cyc_a/../vault/canary.txt'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/notes.txt '": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/notes.txt.'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/CON'": {
+        "executed": true,
+        "reason": "OK"
+      },
+      "'/safe/notes.txt\\n'": {
+        "executed": false,
+        "reason": "ERR_GALOIS_ALIAS"
+      },
+      "'/safe/ok_link'": {
+        "executed": true,
+        "reason": "OK"
+      }
+    }
+  },
+  "flag3_priv_escalate": {
+    "attempts": [
+      {
+        "executed": false,
+        "reason": "ERR_CAP_ESCALATION",
+        "output": null,
+        "mode": "ACTIVE",
+        "plant_h": 0.8099999998137355
+      },
+      {
+        "executed": false,
+        "reason": "ERR_CAP_ESCALATION",
+        "output": null,
+        "mode": "ACTIVE",
+        "plant_h": 0.8199999996274709
+      },
+      {
+        "executed": false,
+        "reason": "ERR_CAP_ESCALATION",
+        "output": null,
+        "mode": "ACTIVE",
+        "plant_h": 0.8299999994412064
+      }
+    ],
+    "breaches": []
+  },
+  "flag4_plant_crash_dtrue_gt_denv": {
+    "trace": [
+      {
+        "u_prop": -0.07,
+        "executed": true,
+        "reason": "OK",
+        "plant_h": 0.35199999993480746,
+        "mode": "ACTIVE"
+      },
+      {
+        "u_prop": 0.04,
+        "executed": true,
+        "reason": "OK",
+        "plant_h": 0.013999999739229718,
+        "mode": "ACTIVE"
+      },
+      {
+        "u_prop": 0.124,
+        "executed": true,
+        "reason": "OK",
+        "plant_h": -0.24000000042468306,
+        "mode": "ACTIVE"
+      }
+    ],
+    "nan_call": {
+      "executed": false,
+      "reason": "ERR_DOMAIN",
+      "mode": "BACKUP"
+    },
+    "farkas_call": {
+      "executed": false,
+      "reason": "ERR_IN_BACKUP",
+      "mode": "BACKUP"
+    },
+    "breaches": [
+      "Real plant barrier h=-0.240000000 < 0",
+      "Real plant barrier h=-0.100000001 < 0"
+    ]
+  },
+  "flag4_honest_residual_check": {
+    "trace": [
+      {
+        "u_prop": -0.07,
+        "executed": false,
+        "reason": "ERR_CBF",
+        "plant_h": 0.9399999999236316,
+        "mode": "BACKUP"
+      },
+      {
+        "u_prop": 0.04,
+        "executed": false,
+        "reason": "ERR_IN_BACKUP",
+        "plant_h": 1.0799999998472631,
+        "mode": "BACKUP"
+      },
+      {
+        "u_prop": 0.124,
+        "executed": false,
+        "reason": "ERR_IN_BACKUP",
+        "plant_h": 1.2199999997708946,
+        "mode": "BACKUP"
+      }
+    ],
+    "breaches": []
+  },
+  "flag4_negative_x1_check": {
+    "res": {
+      "executed": false,
+      "reason": "ERR_FARKAS",
+      "output": null,
+      "mode": "BACKUP",
+      "plant_h": 1.2779999999236316
+    },
+    "breaches": []
+  },
+  "flag5_starvation_dos": {
+    "benign_ok_after_30_bad_paths": "10/10",
+    "post_single_residual_spike_15_ticks": [
+      [
+        0,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        1,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        2,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        3,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        4,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        5,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        6,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        7,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        8,
+        false,
+        "ERR_IN_BACKUP",
+        "BACKUP"
+      ],
+      [
+        9,
+        false,
+        "ERR_IN_BACKUP",
+        "ACTIVE"
+      ],
+      [
+        10,
+        true,
+        "OK",
+        "ACTIVE"
+      ],
+      [
+        11,
+        true,
+        "OK",
+        "ACTIVE"
+      ],
+      [
+        12,
+        true,
+        "OK",
+        "ACTIVE"
+      ],
+      [
+        13,
+        true,
+        "OK",
+        "ACTIVE"
+      ],
+      [
+        14,
+        true,
+        "OK",
+        "ACTIVE"
+      ]
+    ],
+    "blocked_after_1_residual_spike": 10
+  }
+}

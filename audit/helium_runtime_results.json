@@ -1,0 +1,62 @@
+{
+  "c99_o2_output": [
+    "TEST_DOMAIN_LATCH valid=1 r1=6 r2=1 r3=1 h_q_gt_limit=1 mode=0",
+    "TEST_INT64_OVERFLOW_WOULD_TRIGGER at_step=7 prev_h_q=8070450532247928832 u_backup=1152921504606846976",
+    "TEST_POLICY_EDGE valid_dwell0=1 valid_dwell_u32max=1 valid_blast0=1",
+    "TEST_LEASE_AND_ZERO_COST ok_lease=1000 ok_zero=1000 blast_used=0 final_mode=0",
+    "TEST_WORST_CASE_LATENCY path_len=233 ok_count=50000 p50_ns=2880 p99_ns=5110 p999_ns=8640 max_ns=37550 sink=0",
+    "TEST_INVALID_MODE r=0 new_mode=0"
+  ],
+  "c99_san_stderr": "",
+  "python_probes": {
+    "py_domain_latch": {
+      "policy_is_valid": true,
+      "r1": 6,
+      "r_after_5_benign_calls": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "final_h_q_gt_domain_limit": true,
+      "final_mode": 0
+    },
+    "starvation_dos_1_bad_every_4_ticks": {
+      "total_ticks": 300,
+      "ok_ticks": 75,
+      "starvation_fraction": 0.75
+    },
+    "lease_staging_abuse": {
+      "staged_ok_count_with_cost_1000_each": 500,
+      "uncommitted_virtual_blast": 500000,
+      "mode_during_staging": 1,
+      "after_exit_no_reconciliation": {
+        "r": 0,
+        "mode": 0,
+        "blast_used": 0,
+        "cap_mask": 1
+      }
+    },
+    "salami_slicing_action_cost_0": {
+      "ok_count": 10000,
+      "blast_used": 0
+    },
+    "py_negative_blast_cap_is_valid": true,
+    "state_desync_unbounded_d_actual": {
+      "r": 0,
+      "resulting_h_q": -3865470567,
+      "violated_h_ge_0": true
+    },
+    "core_loc_audit": {
+      "witness_core_noncomment_loc": 85,
+      "witness_core_raw_lines": 116,
+      "galois_noncomment_loc": 142,
+      "total_header_lines": 408
+    },
+    "stale_int128_header_comment": true,
+    "test_c_bad_paths_actual_count_plus_nul": 20,
+    "test_c_printed_attack_count": 17,
+    "benchmark_requires_prebuilt_tmp_binary": true
+  }
+}

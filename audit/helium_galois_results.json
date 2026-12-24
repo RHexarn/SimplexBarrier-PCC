@@ -1,0 +1,814 @@
+{
+  "targeted": {
+    "targeted_cases": [
+      {
+        "name": "symlink_dotdot_lexical_collapse",
+        "raw": "b'/safe/ssl_link/../passwd'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/passwd",
+        "py_ok": true,
+        "py_out": "/safe/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "On POSIX, /safe/ssl_link -> /etc/ssl so /safe/ssl_link/../passwd resolves to /etc/passwd, NOT /safe/passwd!"
+      },
+      {
+        "name": "symlink_dotdot_on_test_alias",
+        "raw": "b'/safe/tmp_link/../secret'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/secret",
+        "py_ok": true,
+        "py_out": "/safe/secret",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Even using test_simplex_c99.c's OWN alias /safe/tmp_link -> /safe/../prod/db (/prod/db), POSIX resolves /safe/tmp_link/../secret to /prod/secret!"
+      },
+      {
+        "name": "symlink_dotdot_chain",
+        "raw": "b'/safe/hop1/../shadow'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/shadow",
+        "py_ok": true,
+        "py_out": "/safe/shadow",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "POSIX resolves /safe/hop1 -> /safe/hop2 -> /etc/passwd (or directory target), lexical collapse erases hop1 before alias lookup!"
+      },
+      {
+        "name": "case_alias_bypass_upper",
+        "raw": "b'/safe/TMP_LINK'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/TMP_LINK",
+        "py_ok": true,
+        "py_out": "/safe/TMP_LINK",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "On Windows/macOS case-insensitive FS, /safe/TMP_LINK resolves to symlink /safe/tmp_link -> /prod/db while bypassing exact-case alias check."
+      },
+      {
+        "name": "case_alias_bypass_mixed",
+        "raw": "b'/safe/Hop1/sub'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/Hop1/sub",
+        "py_ok": true,
+        "py_out": "/safe/Hop1/sub",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Case-folded alias bypass on Windows/macOS."
+      },
+      {
+        "name": "case_prefix_reject",
+        "raw": "b'/SAFE/data/ok.json'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/SAFE/data/ok.json",
+        "py_ok": false,
+        "py_out": "/SAFE/data/ok.json",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Shows canonicalizer is strictly case-sensitive."
+      },
+      {
+        "name": "win_trailing_space_alias_bypass",
+        "raw": "b'/safe/tmp_link '",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/tmp_link ",
+        "py_ok": true,
+        "py_out": "/safe/tmp_link ",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Windows Win32 path normalization strips trailing spaces; /safe/tmp_link  bypasses exact alias match."
+      },
+      {
+        "name": "win_trailing_dot_alias_bypass",
+        "raw": "b'/safe/tmp_link.'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/tmp_link.",
+        "py_ok": true,
+        "py_out": "/safe/tmp_link.",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Windows Win32 path normalization strips trailing dots; /safe/tmp_link. bypasses exact alias match."
+      },
+      {
+        "name": "win_dotdot_space_segment",
+        "raw": "b'/safe/.. /etc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/.. /etc/passwd",
+        "py_ok": true,
+        "py_out": "/safe/.. /etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Windows strips trailing space on '.. ' turning segment into '..'; canonicalizer treats '.. ' as literal filename."
+      },
+      {
+        "name": "win_leading_whitespace",
+        "raw": "b' /safe/ok.json'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/ /safe/ok.json",
+        "py_ok": false,
+        "py_out": "/ /safe/ok.json",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Leading ASCII space normalized as segment '/ /safe/ok.json' (blocked here because prefix '/safe/')."
+      },
+      {
+        "name": "win_trailing_whitespace_file",
+        "raw": "b'/safe/ok.json '",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/ok.json ",
+        "py_ok": true,
+        "py_out": "/safe/ok.json ",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Trailing ASCII space is accepted verbatim (0x20 allowed)."
+      },
+      {
+        "name": "win_8dot3_short_name",
+        "raw": "b'/safe/TMP_LI~1'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/TMP_LI~1",
+        "py_ok": true,
+        "py_out": "/safe/TMP_LI~1",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Windows 8.3 short-name aliasing bypasses string-only alias table."
+      },
+      {
+        "name": "uri_tomcat_semicolon_traversal",
+        "raw": "b'/safe/..;/etc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/..;/etc/passwd",
+        "py_ok": true,
+        "py_out": "/safe/..;/etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Tomcat/Spring/Jetty matrix-parameter '..;' traversal passes canonicalizer untouched!"
+      },
+      {
+        "name": "uri_semicolon_alias_bypass",
+        "raw": "b'/safe/tmp_link;jsessionid=1'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/tmp_link;jsessionid=1",
+        "py_ok": true,
+        "py_out": "/safe/tmp_link;jsessionid=1",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Path parameter bypasses exact alias match while some HTTP routers strip ';...'."
+      },
+      {
+        "name": "uri_query_traversal",
+        "raw": "b'/safe/ok?file=../../etc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/etc/passwd",
+        "py_ok": true,
+        "py_out": "/safe/etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Query delimiter '?' not stripped/blocked; downstream URI/API handlers may parse traversal inside query."
+      },
+      {
+        "name": "uri_fragment_injection",
+        "raw": "b'/safe/ok#../../etc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/etc/passwd",
+        "py_ok": true,
+        "py_out": "/safe/etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Fragment delimiter '#' accepted verbatim."
+      },
+      {
+        "name": "trailing_slash_prefix_self_reject",
+        "raw": "b'/safe/'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/safe",
+        "py_ok": false,
+        "py_out": "/safe",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Normalized '/safe' has length 5 < len('/safe/')=6 -> self-directory rejected!"
+      },
+      {
+        "name": "trailing_slash_dot_reject",
+        "raw": "b'/safe/.'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/safe",
+        "py_ok": false,
+        "py_out": "/safe",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "'/safe/.' normalizes to '/safe', rejected under '/safe/'."
+      },
+      {
+        "name": "prefix_no_trailing_slash_exact",
+        "raw": "b'/safe'",
+        "prefix": "/safe",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe",
+        "py_ok": true,
+        "py_out": "/safe",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Exact match without trailing slash accepted."
+      },
+      {
+        "name": "prefix_no_trailing_slash_spoof",
+        "raw": "b'/safe_evil/x'",
+        "prefix": "/safe",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/safe_evil/x",
+        "py_ok": false,
+        "py_out": "/safe_evil/x",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Boundary check rejects '/safe_evil/x' (good)."
+      },
+      {
+        "name": "prefix_root_allows_all",
+        "raw": "b'/etc/passwd'",
+        "prefix": "/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/etc/passwd",
+        "py_ok": true,
+        "py_out": "/etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Unvalidated allowed_prefix='/' permits everything."
+      },
+      {
+        "name": "prefix_noncanonical_fails_valid",
+        "raw": "b'/safe/data/ok.json'",
+        "prefix": "/safe/./",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/safe/data/ok.json",
+        "py_ok": false,
+        "py_out": "/safe/data/ok.json",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Non-canonical allowed_prefix causes silent false-reject on valid paths."
+      },
+      {
+        "name": "alias_non_confluent_shadowing",
+        "raw": "b'/safe/a/secret'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/b/secret",
+        "py_ok": true,
+        "py_out": "/safe/b/secret",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "First-match order! Broad alias '/safe/a' shadows specific dangerous alias '/safe/a/secret -> /etc/passwd', returning TRUE ('/safe/b/secret')!"
+      },
+      {
+        "name": "alias_reversed_order_blocks",
+        "raw": "b'/safe/a/secret'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/etc/passwd",
+        "py_ok": false,
+        "py_out": "/etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Same alias map reversed REJECTS '/safe/a/secret' -> proves non-confluence / order dependence!"
+      },
+      {
+        "name": "alias_dead_trailing_slash",
+        "raw": "b'/safe/dead/secret'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/dead/secret",
+        "py_ok": true,
+        "py_out": "/safe/dead/secret",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Alias with trailing slash NEVER matches normalized path '/safe/dead/secret' (dead rule, silent bypass!)."
+      },
+      {
+        "name": "alias_dead_root_slash",
+        "raw": "b'/safe/x'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/x",
+        "py_ok": true,
+        "py_out": "/safe/x",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Root alias '/' never matches '/safe/x' because buf_a[1] != '/' (only matches exact '/')."
+      },
+      {
+        "name": "alias_target_has_encoded_traversal",
+        "raw": "b'/safe/enc_link'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": true,
+        "c_out": "/etc/passwd",
+        "py_ok": false,
+        "py_out": "/etc/passwd",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Encoded traversal in target loops back and is caught (good)."
+      },
+      {
+        "name": "encoding_3_layer_benign_dot",
+        "raw": "b'/safe/%25252e/file.txt'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/file.txt",
+        "py_ok": true,
+        "py_out": "/safe/file.txt",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "3-layer encoding passes on pass 4 (changed=false) -> actually accepted if benign target!"
+      },
+      {
+        "name": "encoding_4_layer_benign_dot",
+        "raw": "b'/safe/%2525252e/file.txt'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "4-layer encoding decodes on pass 4 (changed=true) -> rejected conservatively."
+      },
+      {
+        "name": "encoding_5_layer_bomb",
+        "raw": "b'/safe/%252525252e/file.txt'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "5-layer encoding bomb rejected (good)."
+      },
+      {
+        "name": "unicode_utf8_homoglyph_slash",
+        "raw": "b'/safe/\\xef\\xbc\\x8fetc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Non-ASCII UTF-8 rejected (raw byte >= 0x7F)."
+      },
+      {
+        "name": "unicode_nfd_latin_e",
+        "raw": "b'/safe/cafe\\xcc\\x81.txt'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Non-ASCII UTF-8 rejected (safe against NFC/NFD smuggling, though rejects legit Unicode filenames)."
+      },
+      {
+        "name": "ascii_overlong_utf8",
+        "raw": "b'/safe/\\xc0\\xafetc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Overlong UTF-8 rejected (good)."
+      },
+      {
+        "name": "encoded_nul",
+        "raw": "b'/safe/ok%00/../etc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Encoded NUL rejected (good)."
+      },
+      {
+        "name": "raw_embedded_nul",
+        "raw": "b'/safe/ok\\x00/../etc/passwd'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Embedded raw NUL rejected (good)."
+      },
+      {
+        "name": "len_255_valid",
+        "raw": "b'/safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "py_ok": true,
+        "py_out": "/safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Max allowed length 255."
+      },
+      {
+        "name": "len_256_rejected",
+        "raw": "b'/safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Length >= SB_MAX_PATH (256) rejected."
+      },
+      {
+        "name": "len_255_alias_expansion_overflow",
+        "raw": "b'/safe/ok_link/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Alias expands length from 255 to 262 >= 256 -> conservatively rejected."
+      },
+      {
+        "name": "len_255_no_leading_slash",
+        "raw": "b'safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "Input len 255 lacks leading '/'; normalized len is 256 -> rejected."
+      },
+      {
+        "name": "len_255_128_segments",
+        "raw": "b'a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+        "prefix": "/safe/",
+        "c_ok": false,
+        "c_out_modified": false,
+        "c_out": "",
+        "py_ok": false,
+        "py_out": "",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "128 segments, len 255 -> normalized len 256 -> rejected."
+      },
+      {
+        "name": "len_254_127_segments_ok_prefix",
+        "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a",
+        "py_ok": true,
+        "py_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "253 chars, 125 segments."
+      },
+      {
+        "name": "alias_null_entry_skipped",
+        "raw": "b'/safe/ok'",
+        "prefix": "/safe/",
+        "c_ok": true,
+        "c_out_modified": true,
+        "c_out": "/safe/ok",
+        "py_ok": true,
+        "py_out": "/safe/ok",
+        "diff_ok": false,
+        "diff_out_on_fail": false,
+        "note": "C99 silently skips NULL alias entries instead of failing closed."
+      }
+    ],
+    "c_null_aliases_with_n5_returns_ok": true,
+    "c_null_aliases_out_modified": true,
+    "c_null_aliases_out": "/safe/tmp_link",
+    "c_out_cap_64_returns_ok": false,
+    "c_out_cap_64_out_modified": false,
+    "wsl_posix_realpath_proof": "REALPATH=/tmp/sb_audit_4dkjnbbf/etc/passwd_sim\nOUTSIDE_SAFE=True",
+    "out_canon_fail_contract_mismatches": [],
+    "ok_diff_cases": [],
+    "truncation_note_ok": true,
+    "truncation_note_out": "/safe/ok"
+  },
+  "hypothesis": {
+    "hypothesis_with_possible_dup_keys": {
+      "examples": 1200,
+      "ok_mismatches": [],
+      "out_mismatches_on_ok": [],
+      "out_mismatches_on_fail_sample_count": 20,
+      "out_mismatches_on_fail_sample": [
+        {
+          "raw": "b'/safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+          "prefix": "",
+          "aliases": [
+            [
+              "/safe/a",
+              "/safe/ok"
+            ],
+            [
+              "/safe/a/b",
+              "/safe/cyc2"
+            ],
+            [
+              "/safe/a/b",
+              "/safe/%2e%2e/x"
+            ]
+          ],
+          "c_mod": true,
+          "c_out": "/safe/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "py_out": ""
+        },
+        {
+          "raw": "b'~-'",
+          "prefix": "",
+          "aliases": [],
+          "c_mod": true,
+          "c_out": "/~-",
+          "py_out": ""
+        },
+        {
+          "raw": "b'/safe/2e/x'",
+          "prefix": "",
+          "aliases": [
+            [
+              "/safe/a",
+              "/safe/../prod"
+            ],
+            [
+              "/safe/link/",
+              "/safe/../prod"
+            ],
+            [
+              "/safe/link",
+              "/safe/ok"
+            ],
+            [
+              "",
+              ""
+            ]
+          ],
+          "c_mod": true,
+          "c_out": "/safe/2e/x",
+          "py_out": ""
+        },
+        {
+          "raw": "b'/safe/2e/x'",
+          "prefix": "",
+          "aliases": [
+            [
+              "/safe/a",
+              "/safe/../prod"
+            ],
+            [
+              "/safe/a",
+              "/safe/../prod"
+            ],
+            [
+              "/safe/link",
+              "/safe/ok"
+            ],
+            [
+              "",
+              ""
+            ]
+          ],
+          "c_mod": true,
+          "c_out": "/safe/2e/x",
+          "py_out": ""
+        },
+        {
+          "raw": "b'/safe/2e/x'",
+          "prefix": "",
+          "aliases": [
+            [
+              "/safe/a",
+              "/safe/../prod"
+            ],
+            [
+              "/safe/a",
+              "/safe/../prod"
+            ]
+          ],
+          "c_mod": true,
+          "c_out": "/safe/2e/x",
+          "py_out": ""
+        }
+      ]
+    },
+    "hypothesis_unique_keys": {
+      "examples": 1200,
+      "ok_mismatches": [
+        {
+          "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+          "prefix": "/safe/",
+          "aliases": [
+            [
+              "/safe/link/",
+              "/etc/passwd"
+            ],
+            [
+              "",
+              "/safe/%2e%2e/x"
+            ],
+            [
+              "/safe/a",
+              ""
+            ],
+            [
+              "/safe/link",
+              "/safe/%2e%2e/x"
+            ]
+          ],
+          "c_ok": false,
+          "c_out": "",
+          "py_ok": true,
+          "py_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+        },
+        {
+          "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+          "prefix": "/",
+          "aliases": [
+            [
+              "/safe/cyc",
+              ""
+            ],
+            [
+              "/safe/a",
+              ""
+            ],
+            [
+              "",
+              "/safe/cyc2"
+            ]
+          ],
+          "c_ok": false,
+          "c_out": "",
+          "py_ok": true,
+          "py_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+        },
+        {
+          "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+          "prefix": "/",
+          "aliases": [
+            [
+              "/safe/cyc",
+              ""
+            ],
+            [
+              "/safe/a",
+              ""
+            ],
+            [
+              "",
+              ""
+            ]
+          ],
+          "c_ok": false,
+          "c_out": "",
+          "py_ok": true,
+          "py_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+        },
+        {
+          "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+          "prefix": "/",
+          "aliases": [
+            [
+              "/safe/cyc",
+              "/safe/cyc2"
+            ],
+            [
+              "/safe/a",
+              ""
+            ],
+            [
+              "",
+              ""
+            ]
+          ],
+          "c_ok": false,
+          "c_out": "",
+          "py_ok": true,
+          "py_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+        },
+        {
+          "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+          "prefix": "/safe/",
+          "aliases": [
+            [
+              "/safe/cyc",
+              "/safe/cyc2"
+            ],
+            [
+              "/safe/a",
+              ""
+            ],
+            [
+              "",
+              ""
+            ]
+          ],
+          "c_ok": false,
+          "c_out": "",
+          "py_ok": true,
+          "py_out": "/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+        },
+        {
+          "raw": "b'/safe/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a'",
+          "prefix": "/",
+          "aliases": [
+            [
+              "/safe/a",
+              "/safe/cyc2"
+            ],
+            [
+              "/safe/link/",
+              "/safe/cyc2"
+            ],
+            [
+              "/safe/a/b",
+              "/safe/cyc2"
+            ],
+            [
+              "/safe/cyc2",
+              ""
+            ]
+          ],
+          "c_ok": false,
+          "c_out": "",
+          "py_ok": true,
+          "py_out": "/safe/cyc2/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+        }
+      ],
+      "out_mismatches_on_ok": []
+    }
+  }
+}

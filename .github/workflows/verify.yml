@@ -1,0 +1,46 @@
+name: Verify SimplexBarrier-PCC
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lean4-and-z3-and-c99:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4.37.1 (elan)
+        run: |
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
+          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+
+      - name: Machine-check all 16 Lean 4 theorems (0 sorry, standard axioms)
+        run: lean SimplexBarrierPCC.lean
+
+      - name: Set up Python and Z3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: pip install z3-solver numpy matplotlib
+
+      - name: Discharge all 7 Z3 SMT certificates
+        run: python verify_z3_certificates.py
+
+      - name: Build & test strict ISO C99 + ASan/UBSan (GCC & Clang)
+        run: |
+          gcc -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
+              -Wshadow -Wstrict-prototypes -Wcast-qual -fsanitize=address,undefined \
+              -I. tests/test_simplex_c99.c -lm -o /tmp/test_gcc && /tmp/test_gcc
+          clang -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
+                -Wshadow -Wstrict-prototypes -Wcast-qual -fsanitize=address,undefined \
+                -I. tests/test_simplex_c99.c -lm -o /tmp/test_clang && /tmp/test_clang
+
+      - name: Run 15s Clang libFuzzer + ASan/UBSan
+        run: |
+          clang -std=c99 -O1 -g -Wall -Wextra -Werror -Wpedantic \
+                -fsanitize=fuzzer,address,undefined -I. tests/fuzz_simplex.c -o /tmp/fuzz_simplex
+          /tmp/fuzz_simplex -max_total_time=15 -print_final_stats=1

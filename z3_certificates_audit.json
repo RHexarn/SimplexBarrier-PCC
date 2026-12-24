@@ -1,0 +1,53 @@
+{
+  "z3_version": "5.5.0",
+  "all_passed": true,
+  "elapsed_ms": 1043.73,
+  "proofs": [
+    {
+      "name": "Proof 1: Outward-Quantized Floor-CBF Real-Bridge Soundness",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 2: 2D Polytope Farkas-Dual Unreachability (Matches Kernel)",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 3: C99 Active+Backup Overflow Freedom, Domain Clamping & uint64 Split-Mul",
+      "bv_active_backup_clamp": "unsat",
+      "split_floor_mul": "unsat",
+      "farkas_product_bound": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 4: Offline Dual-Clock Lease-Staging Optimality (H* = 7)",
+      "H_le_6": "unsat",
+      "H_eq_7": "sat",
+      "optimal_schedule": {
+        "read_cfg": 0,
+        "canon_path": 1,
+        "ctrl_actuate": 1,
+        "stage_alias": 5,
+        "stage_pay": 3,
+        "audit_commit": 7
+      },
+      "passed": true
+    },
+    {
+      "name": "Proof 5: Closed-Form Latency Drift Envelope (tau=2,3)",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 6: 64-bit Capability Lattice Transitive Non-Escalation",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 7: Bounded Lease Reservation & Anti-Salami-Slicing Conservation",
+      "status": "unsat",
+      "passed": true
+    }
+  ]
+}

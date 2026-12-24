@@ -1,0 +1,46 @@
+{
+  "hypothesis_galois": {
+    "tested": 1500,
+    "mismatches": []
+  },
+  "hypothesis_shield_step": {
+    "tested": 1500,
+    "mismatches": []
+  },
+  "targeted_edges": {
+    "c_null_aliases_n5": {
+      "ok": false,
+      "out_zeroed": true
+    },
+    "dup_ci_alias_order1": {
+      "ok": true,
+      "out": "/safe/b/file.txt"
+    },
+    "dup_ci_alias_order2": {
+      "ok": false,
+      "out": ""
+    },
+    "win_reserved_CON": {
+      "ok": true,
+      "out": "/safe/con"
+    },
+    "chain_8_hops": {
+      "ok": true,
+      "out": "/safe/h8/x"
+    },
+    "chain_9_hops": {
+      "ok": false,
+      "out": ""
+    },
+    "corrupt_aliases_policy_is_valid": true,
+    "corrupt_aliases_no_path_tool_granted": true,
+    "enc_3_layer_benign_dot": {
+      "ok": true,
+      "out": "/safe/ok.txt"
+    },
+    "enc_4_layer_benign_dot": {
+      "ok": false,
+      "out": ""
+    }
+  }
+}

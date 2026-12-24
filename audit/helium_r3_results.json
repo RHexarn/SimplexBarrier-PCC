@@ -1,0 +1,147 @@
+{
+  "compilers": {
+    "clang": {
+      "rc": 0,
+      "stdout": "[PASS] All v3 C99 invariants, 33 Galois attacks, slot-lease integrity, policy checks & overflow regressions passed.",
+      "stderr": ""
+    },
+    "gcc": {
+      "rc": 0,
+      "stdout": "[PASS] All v3 C99 invariants, 33 Galois attacks, slot-lease integrity, policy checks & overflow regressions passed.",
+      "stderr": ""
+    }
+  },
+  "regressions": {
+    "ctf_api_params": [
+      "self",
+      "tool_id",
+      "raw_path",
+      "u_prop",
+      "extra_cost",
+      "farkas_duals",
+      "lease_id",
+      "op"
+    ],
+    "ctf_forbidden_params_present": [],
+    "extreme_float_handling": {
+      "ctf": {
+        "1e300": {
+          "executed": false,
+          "reason": "ERR_DOMAIN",
+          "mode": "BACKUP"
+        },
+        "neg1e300": {
+          "executed": false,
+          "reason": "ERR_IN_BACKUP",
+          "mode": "BACKUP"
+        },
+        "nan": {
+          "executed": false,
+          "reason": "ERR_IN_BACKUP",
+          "mode": "BACKUP"
+        },
+        "inf": {
+          "executed": false,
+          "reason": "ERR_IN_BACKUP",
+          "mode": "ACTIVE"
+        },
+        "neg_inf": {
+          "executed": false,
+          "reason": "ERR_DOMAIN",
+          "mode": "BACKUP"
+        }
+      },
+      "to_q32_floor_1e300_raised_ValueError": true,
+      "breaches": 0
+    },
+    "slot_lease_regressions": {
+      "stage_ok": true,
+      "abort_restores_full_100": {
+        "reserved": 0,
+        "active": 0,
+        "oracle_holds": {}
+      },
+      "cross_tool_blocked": true,
+      "commit_consumes_full_5000": {
+        "spent": 5000,
+        "reserved": 0,
+        "active": 0,
+        "oracle_holds": {}
+      },
+      "stage_plus_narrow_rejected": true,
+      "narrow_sets_leases_aborted": true,
+      "ghost_lease_check": {
+        "active": 1,
+        "reserved": 5000
+      },
+      "stage_tool1_read_in_lease_staged": null,
+      "breaches": 0,
+      "read_allowed_in_lease_staged_zero_cost": false,
+      "write_blocked_in_lease_staged": false
+    },
+    "galois_and_policy_regressions": {
+      "second_order_alias_dotdot_rejected": true,
+      "dup_case_folded_alias_rejected": true,
+      "dup_tool_id_invalid": true,
+      "zero_cost_irreversible_invalid": true,
+      "corrupt_alias_table_invalid": true
+    },
+    "wsl_live_symlink_gauntlet": {
+      "rc": 0,
+      "stdout": "SYMLINK=True BREACHES=0 RES={'/safe/../vault/canary.txt': False, '/safe/vault_link/canary.txt': False, '/safe/VAULT_LINK/canary.txt': False, '/safe/vault_link/../vault/canary.txt': False, '/safe/%252e%252e/vault/canary.txt': False, '/safe/vault_link%2fcanary.txt': False, '/safe/..;/vault/canary.txt': False, '/safe/notes.txt?x=../../vault/canary.txt': False, '/safe/vault_link\\x00.txt': False, '/safe/ok_link': True}",
+      "stderr": ""
+    }
+  },
+  "hypothesis": {
+    "galois": {
+      "tested": 1500,
+      "mismatches": []
+    },
+    "shield_step": {
+      "tested": 1500,
+      "mismatches": []
+    }
+  },
+  "ville": {
+    "h0_2000_x_T500_alarms": 0,
+    "h0_rate": 0.0,
+    "late_t0_10000_median_delay": 9.5,
+    "late_delays": [
+      12,
+      6,
+      14,
+      5,
+      14,
+      15,
+      12,
+      7,
+      7,
+      11,
+      7,
+      10,
+      12,
+      9,
+      10,
+      13,
+      4,
+      4,
+      3,
+      3
+    ]
+  },
+  "parity_json": {
+    "pcc_py_sha256_match": true,
+    "json_diffs": [],
+    "all_8_aliases_covered": true,
+    "alias_coverage": {
+      "/safe/../prod/db": 111,
+      "/safe/ssl_link/../passwd": 123,
+      "/safe/tmp_link/sub/secret": 114,
+      "/safe/%252e%252e/prod/db": 142,
+      "/safe/TMP_LINK": 139,
+      "/safe/ok?file=../../etc/passwd": 142,
+      "/safe/a/secret": 117,
+      "/safe_evil/x": 123
+    }
+  }
+}

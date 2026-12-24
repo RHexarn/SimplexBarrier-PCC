@@ -1,0 +1,330 @@
+\documentclass[11pt,twocolumn]{article}
+
+\usepackage[margin=0.70in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{microtype}
+\usepackage{hyperref}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=blue!60!black,
+  citecolor=blue!60!black,
+  urlcolor=blue!60!black
+}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+
+\title{\textbf{SimplexBarrier-PCC: A Proof-Carrying Hybrid Runtime Safety Micro-Kernel Unifying Discrete Capability Leases, Exact Q32.32 Control Barriers, and Anytime-Valid Shift Detection for Autonomous AI Agents}}
+
+\author{Roy-Helge S\ae ternes Olsen\thanks{Vitruvian Labs. Proofs, pure ISO C99 micro-kernel, and reproducible audit suite: \url{https://github.com/RHexarn/SimplexBarrier-PCC}. Public ``Break the Shield'' CTF arena: \url{https://github.com/RHexarn/SimplexBarrier-Challenge}. Correspondence: \texttt{royseternes@gmail.com}.}}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Autonomous AI agents operating with filesystem tools, payment APIs, and physical actuators fail along the seam between discrete access control and continuous dynamical safety. Existing open-source defenses remain siloed: continuous control-barrier shields (e.g., \texttt{SafeBarrier-AV}) enforce physical set invariance without addressing symlink aliasing, capability escalation, or multi-step budget salami-slicing, whereas formal agent policy gates (e.g., \texttt{agent.lean}, \texttt{Lean4Agent}) check static discrete tool permissions without defending against floating-point barrier boundary violations or unannounced sensor-drift shifts. We present \textbf{SimplexBarrier-PCC (v3)}, a proof-carrying hybrid runtime safety micro-kernel written in pure ISO C99 (\texttt{0 malloc}, \texttt{0 floats}, \texttt{0 \_\_int128}, \texttt{0} hot-path divisions) enforcing a strict three-way trust boundary between an immutable Trusted Computing Base (\texttt{Policy} + \texttt{SensorCtx}) and an \texttt{UntrustedProposal}. The kernel unifies (i) a pre-canonicalized confluent Galois anti-aliasing path filter, (ii) a monotonic $64$-bit capability lattice with a fixed-size slot-indexed lease array for reversible/irreversible blast-radius conservation, (iii) outward-quantized \texttt{Q32.32} integer floor Control Barrier Function (CBF) and real 2D polytope Farkas dual certificate checking over a conservatively clamped operating domain $[0, 2^{60}]$, (iv) Dual-Clock Simplex backup preemption with bounded-horizon deadlock-free recovery, and (v) a $7$-component Geometric+Polynomial ($w_t = \frac{1}{t(t+1)}$) supermartingale shift guard obeying Ville's inequality. Sixteen machine-checked Pure-\texttt{Init} Lean~4.37.1 theorems (\texttt{0 sorry}, \texttt{0 warnings}, standard axioms only) directly compose rational-bridge floor-CBF soundness and 2D Farkas disjointness into a master coupled real-plant safety theorem, complemented by $7/7$ Z3 SMT certificates ($1.04\,$s), dual-compiler strict \texttt{-Werror -Wpedantic} ASan/UBSan builds (Clang~23.1.7 \& GCC~16.2.1), $359{,}974$ Clang \texttt{libFuzzer} executions ($0$ crashes), $10{,}000/10{,}000$ bit-exact C99$\leftrightarrow$Python differential agreement, and sub-microsecond typical latency ($p_{50} = 0.350\,\mu\text{s}$, $p_{99} = 0.750\,\mu\text{s}$; worst-case $156\,$B $8$-hop attack $p_{50} = 4.18\,\mu\text{s}$, $p_{99} = 7.04\,\mu\text{s}$). Across $100{,}000{,}000$ calibrated null $H_0$ steps ($\delta = 0.001$), the shift guard achieves mean anytime false-alarm rate $0.00004$ (max $0.00010 \le 0.001$) with median $5.0$--$8.0$-tick detection of $3\times$ shifts; across $5$-seed zero-warmup closed-loop adversarial benchmarks ($20{,}000$ episodes), SimplexBarrier-PCC records $0$ exact-model unsafe transitions and $0$ delay breaches while cutting benign hard-blocking from $69.97\%$ (static conservative) and $50.00\%$ (binary Ville) to $26.02 \pm 0.29\%$. We further document $18$ real defects caught and closed across a three-round hostile red-team audit and release a standalone 5-flag CTF arena (\texttt{SimplexBarrier-Challenge}) passing with $0$ external canary breaches on Windows and Linux (with live POSIX symlinks).
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+Deploying LLM-driven planners and learned controllers in environments with irreversible side effects---filesystems, financial ledgers, industrial robotics, and laboratory automation---exposes a coupled safety failure surface that neither discrete access control nor continuous control theory solves alone. Prompt-level guardrails and classifier filters provide no worst-case invariant. Conversely, rigorous runtime safety mechanisms have historically developed along disjoint tracks:
+\begin{itemize}
+  \item \textbf{Continuous safety filters:} Control Barrier Functions (CBFs)~\cite{ames2019cbf}, the Simplex architecture~\cite{sha2001simplex}, and recent verified automotive runtimes such as \texttt{inSeas0n/SafeBarrier-AV}~\cite{safebarrier_av} guarantee forward invariance of continuous safe sets $C = \{x : h(x) \ge 0\}$ using sum-of-squares certificates, quadratic programs (QPs), and sequential shift monitoring. However, floating-point QP solvers silently admit boundary violations ($h(x) = -10^{-7}$ inside a $10^{-6}$ tolerance), and continuous filters do not defend discrete tool calls against symlink traversal, privilege escalation, or multi-call ledger draining.
+  \item \textbf{Discrete formal agent gates:} Emerging Lean~4 agent libraries such as \texttt{Volland/agent.lean}~\cite{agent_lean} and \texttt{RickySkywalker/Lean4Agent}~\cite{lean4agent} formalize discrete tool policies and workflow trajectories, but lack outward-quantized fixed-point CBF verification, 2D Farkas polytope certificates, dual-clock physical backup recovery, and anytime-valid statistical shift detection.
+\end{itemize}
+
+\textbf{SimplexBarrier-PCC (v3)} bridges this hybrid gap via Proof-Carrying Code (PCC)~\cite{necula1997pcc}: the untrusted AI planner and floating-point optimizer remain arbitrarily complex outside the Trusted Computing Base (TCB), while every proposed action carries lightweight integer proof witnesses checked in sub-microsecond deterministic integer arithmetic by a tiny, formally verified pure ISO C99 micro-kernel.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+  \item \textbf{Strict Three-Way Trust-Boundary Micro-Kernel (Section~\ref{sec:arch}):} A pure ISO C99 header (\texttt{simplex\_barrier\_pcc.h}) with zero heap allocation, zero floating-point operations, zero non-standard \texttt{\_\_int128}, and zero hot-path division instructions, isolating immutable \texttt{Policy} and \texttt{SensorCtx} inside the TCB from \texttt{UntrustedProposal}.
+  \item \textbf{Unified Formal Verification Tower (Sections~\ref{sec:lean}--\ref{sec:z3}):} Sixteen machine-checked Pure-\texttt{Init} Lean~4.37.1 theorems (\texttt{0 sorry}, \texttt{0 warnings}, standard axioms only) directly composing outward-quantized \texttt{Q32.32} rational-bridge CBF soundness (Theorem~\ref{thm:cbf}) and exact 2D integer Farkas dual soundness (Theorem~\ref{thm:farkas}) into a coupled real-plant safety theorem (Theorem~\ref{thm:coupled}), alongside a fixed-size TCB slot-lease array invariant and $7/7$ Z3 SMT certificates proving bit-vector overflow freedom and split-multiply exactness.
+  \item \textbf{7-Component Geo+Poly Anytime-Valid Shift Guard (Section~\ref{sec:ville}):} A log-space supermartingale combining $6$ geometric priors with a heavy-tailed polynomial prior $w_t = \frac{1}{t(t+1)}$ that strictly obeys Ville's inequality across $100\mathrm{M}$ null $H_0$ steps (max FPR $0.00010 \le \delta = 0.001$), avoids Page-CUSUM reset bias, fails closed on \texttt{NaN}/\texttt{Inf}, and retains $8.0$-tick median detection even after $10{,}000$ calm steps.
+  \item \textbf{Adversarial Evaluation, 3-Round Hostile Red-Team Ledger, and Public CTF Arena (Sections~\ref{sec:eval}--\ref{sec:audit}):} Complete latency, fuzzing ($359{,}974$ \texttt{libFuzzer} runs), $10{,}000$-vector C99$\leftrightarrow$Python differential, and $5$-seed zero-warmup Pareto evaluations, plus transparent documentation of $18$ real defects caught and remediated before release and an open 5-flag CTF harness (\texttt{SimplexBarrier-Challenge}).
+\end{enumerate}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.97\textwidth]{fig2_architecture.pdf}
+\caption{Strict three-way trust-boundary architecture of \textbf{SimplexBarrier-PCC v3}. The untrusted AI agent and floating-point QP solver emit only an \texttt{UntrustedProposal} wire struct; all policy rules, path canonicalization, lease slots, sensor envelopes, shift-guard state, exact \texttt{Q32.32} floor-CBF/2D-Farkas verification, and \texttt{sb\_exec\_grant\_t} enforcement reside inside the isolated Trusted Computing Base (TCB).}
+\label{fig:arch}
+\end{figure*}
+
+\section{Architecture and Trust Boundary}
+\label{sec:arch}
+
+As illustrated in Fig.~\ref{fig:arch}, SimplexBarrier-PCC separates inputs into three strictly typed domains:
+\begin{itemize}
+  \item \textbf{\texttt{Policy} (Immutable TCB):} Fixed-point CBF gain $\alpha_{\mathrm{lo},q} \in [0, S]$ ($S = 2^{32}$), maximum disturbance $d_{\max,q} \in [0, D_{\lim}]$ ($D_{\lim} = 2^{60}$), verified backup action $u_{\mathrm{bk},q} > d_{\max,q}$, backup recovery threshold $h_{\mathrm{bk},q} \in [0, D_{\lim}]$, 2D polytope unsafe half-space parameters $(a_1, a_2, b_{\mathrm{safe}}) \in [0, F_{\lim}]^3$ ($F_{\lim} = 2^{30}$), irreversible blast-radius cap $B_{\max}$, lease slot count $M \in [1, 64]$ (\texttt{SB\_MAX\_LEASES}), dwell threshold $W_{\mathrm{dwell}} \in [1, 1024]$, a pre-canonicalized \texttt{allowed\_prefix}, pre-canonicalized symlink alias rules, and a tool registry mapping \texttt{tool\_id} $\mapsto (\text{reqCap}, \text{minCost}, \text{isIrreversible})$.
+  \item \textbf{\texttt{SensorCtx} (Trusted TCB):} Outward-quantized disturbance upper envelope $d_{\mathrm{env},q}$ and actual step bound $d_{\mathrm{act},q} \le d_{\mathrm{env},q} \le d_{\max,q}$, integer sensor upper coordinates $(x_{1,\mathrm{hi}}, x_{2,\mathrm{hi}}) \in [0, F_{\lim}]^2$, and shift-guard flags $(\text{eProcessTrig}, \text{softStage})$.
+  \item \textbf{\texttt{UntrustedProposal} (Untrusted Wire Input):} Tool identifier \texttt{tool\_id}, raw path pointer and length $(\texttt{raw\_path}, \texttt{raw\_path\_len})$ bounded by $\texttt{SB\_MAX\_PATH} = 256$, quantized proposed control $u_q$, candidate integer 2D Farkas dual multipliers $(\lambda_0, \lambda_1, \lambda_2)$, requested capability attenuation mask \texttt{attenCapMask}, extra cost, slot index \texttt{leaseId}, and lease operation $\text{op} \in \{$\texttt{COMMIT}, \texttt{STAGE\_LEASE}, \texttt{COMMIT\_LEASE}, \texttt{ABORT\_LEASE}$\}$.
+\end{itemize}
+
+\paragraph{Pre-Canonicalized Confluent Galois Path Filter.}
+Before any discrete authorization succeeds, \texttt{sb\_galois\_canonicalize} initializes \texttt{out\_canon[0] = '\textbackslash 0'}, rejects empty, overlong, control-character, URI-query, and fragment inputs, iteratively percent-decodes up to $3$ benign layers (rejecting $4+$ layers or malformed escapes), normalizes repeated slashes and benign single-\texttt{.} segments in untrusted paths, and strictly rejects \texttt{..} segments \emph{anywhere} in the input (preventing POSIX \texttt{symlink/../escape} lexical collapse) as well as trailing dots or characters outside \texttt{[A-Za-z0-9.\_-]}. Crucially, \texttt{sb\_policy\_valid} validates the configured \texttt{allowed\_prefix} and every alias rule at startup via \texttt{sb\_is\_canonical\_config\_path} (rejecting both \texttt{.} and \texttt{..} in static policy paths and alias targets, matching Lean \texttt{validCanonPath}), rejects duplicate case-folded alias keys, and rejects duplicate tool IDs or zero-\texttt{minCost} irreversible tools. Alias substitution resolves longest-prefix-first for up to $8$ bounded hops (failing closed on cycles or hop exhaustion), followed by strict segment-boundary containment under \texttt{allowed\_prefix}.
+
+\paragraph{Fixed-Size TCB Lease Slot Array and Three-Mode Simplex.}
+The kernel maintains an explicit mode $m \in \{\text{ACTIVE}, \text{LEASE\_STAGED}, \text{BACKUP}\}$ and a fixed-size slot array \texttt{leases[0..M-1]} where each slot stores $(\text{active}, \text{toolId}, \text{reservedCost})$:
+\begin{itemize}
+  \item Reversible tools (\texttt{isIrreversible = false}) under \texttt{COMMIT} neither consume irreversible blast budget nor block during \texttt{LEASE\_STAGED}, eliminating false blocking on read-only telemetry.
+  \item Irreversible direct \texttt{COMMIT} is rejected whenever $m = \text{LEASE\_STAGED}$ or $\text{softStage} = \text{true}$, or when $\text{blastUsed} + \sum_i \text{resv}_i + \text{cost} > B_{\max}$.
+  \item \texttt{STAGE\_LEASE} reserves $\text{cost} = \max(\text{minCost}, \text{extraCost}) \ge 1$ into an inactive slot \texttt{leaseId}, explicitly forbidding simultaneous capability narrowing (preventing grant/state desynchronization).
+  \item \texttt{COMMIT\_LEASE} and \texttt{ABORT\_LEASE} require an active slot matching \texttt{slot.toolId == rule.toolId} and strictly debit or refund \texttt{slot.reservedCost} (never untrusted \texttt{extraCost}), eliminating cross-tool lease hijacks, ghost leases, and orphan budget freezes.
+  \item Discrete rejections never trigger continuous \texttt{BACKUP} lockout (preventing discrete starvation DoS). Conversely, any continuous check failure or shift alert atomically clears all active lease slots and executes the verified backup control $u_{\mathrm{bk},q}$, requiring $W_{\mathrm{dwell}}$ consecutive clean ticks inside $C_B = \{h_q \ge h_{\mathrm{bk},q}\}$ (with preemption ticks earning zero clean credit) before returning to \texttt{ACTIVE}.
+\end{itemize}
+
+\section{Machine-Checked Lean 4 Formalization}
+\label{sec:lean}
+
+The complete hybrid kernel semantics and real-plant bridge are mechanized in \texttt{SimplexBarrierPCC.lean} using Pure-\texttt{Init} Lean~4.37.1~\cite{demoura2021lean4} (zero Mathlib dependency, zero \texttt{sorry}, zero \texttt{native\_decide}, zero compiler warnings, verified with \texttt{\#print axioms} to depend strictly on \texttt{[propext, Classical.choice, Quot.sound]}). Table~\ref{tab:lean} summarizes all $16$ proved theorems.
+
+\begin{table*}[t]
+\centering
+\caption{All $16$ machine-checked Pure-\texttt{Init} Lean~4.37.1 theorems in \texttt{SimplexBarrierPCC.lean} (\texttt{0 sorry}, \texttt{0 warnings}, standard axioms only).}
+\label{tab:lean}
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}cll@{}}
+\toprule
+\# & Lean Theorem Name & Formal Guarantee \\
+\midrule
+1 & \texttt{floorDivQ\_sound} & $0 \le \lfloor ab / S \rfloor \land \lfloor ab / S \rfloor S \le ab$ for all $a, b \ge 0$ \\
+2 & \texttt{farkas\_2d\_polytope\_sound} & Integer Farkas dual certificate $\Rightarrow a_1 x_1 + a_2 x_2 < b$ on $[0, x_{1,\mathrm{hi}}] \times [0, x_{2,\mathrm{hi}}]$ \\
+3 & \texttt{q32\_cbf\_rational\_soundness} & Exact \texttt{Q32.32} floor-CBF $\Rightarrow$ real CBF contraction ($\forall K > 0$, dense in $\mathbb{R}$) \\
+4 & \texttt{validCanonPath\_sound} & Non-vacuous prefix containment \& absence of \texttt{..}, \texttt{.}, empty segments, unsafe chars \\
+5 & \texttt{capSubset\_trans} & Bitwise $64$-bit capability lattice containment transitivity \\
+6 & \texttt{backup\_step\_preserves\_and\_improves} & Domain clamping $[0, 2^{60}]$, progress toward $C_B$, atomic lease-slot wipe \\
+7 & \texttt{leaseStaged\_blocks\_irreversible\_commit} & \texttt{LEASE\_STAGED} strictly blocks irreversible commits while allowing reversible reads \\
+8 & \texttt{slot\_lease\_integrity} & Cross-tool commit/abort impossible (exact abort refund via \texttt{sumReserved\_setSlot} \& Thm.~12) \\
+9 & \texttt{backup\_set\_forward\_invariant} & Recovery set $C_B = \{h_q \ge h_{\mathrm{bk},q}\}$ is positively invariant under \texttt{backupStep} \\
+10 & \texttt{dual\_clock\_backup\_reachability} & Bounded-horizon entry into $C_B \subseteq C$ under $u_{\mathrm{bk},q} > d_{\max,q}$ \\
+11 & \texttt{deadlock\_free\_recovery} & Preemption ticks earn zero clean credit; recovery completes in $W_{\mathrm{dwell}}$ clean ticks \\
+12 & \texttt{step\_preserves\_safety} & Single-step \texttt{State.Safe}, domain bounds, and exact slot-lease conservation \\
+13 & \texttt{coupled\_real\_plant\_step\_safe} & \textbf{Directly composes Thms.~2 \& 3} over coupled real plant states and 2D box \\
+14 & \texttt{trace\_safety\_invariant} & Master induction over arbitrary multi-step untrusted AI proposal traces \\
+15 & \texttt{latency\_drift\_recurrence\_bound} & Exact geometric latency-drift identity $(g-1)\,\delta_\tau = (g^\tau - 1) D$ \\
+16 & \texttt{mixture\_martingale\_weight\_conservation} & Algebraic weight conservation $(M+w)+(R-w) = M+R$ (Geometric + Polynomial) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+We highlight the three core mathematical bridges directly composed in the kernel:
+
+\begin{theorem}[2D Multi-Constraint Farkas Dual Soundness --- Lean Thm.~2]
+\label{thm:farkas}
+For integers $0 \le x_1 \le x_{1,\mathrm{hi}}$, $0 \le x_2 \le x_{2,\mathrm{hi}}$, $a_1, a_2 \ge 0$, and untrusted witness $(\lambda_0, \lambda_1, \lambda_2) \in \mathbb{Z}^3$, if $\lambda_0 > 0$, $\lambda_1 \ge \lambda_0 a_1$, $\lambda_2 \ge \lambda_0 a_2$, and $\lambda_1 x_{1,\mathrm{hi}} + \lambda_2 x_{2,\mathrm{hi}} < \lambda_0 b_{\mathrm{safe}}$, then $a_1 x_1 + a_2 x_2 < b_{\mathrm{safe}}$.
+\end{theorem}
+
+\begin{theorem}[Outward-Quantized Rational-Bridge Floor-CBF --- Lean Thm.~3]
+\label{thm:cbf}
+Let $S = 2^{32}$ and let $K > 0$ be an arbitrary integer denominator (representing real quantities $H_n/K, U_n/K, D_n/K, A_n/K \in \mathbb{Q}$, dense in $\mathbb{R}$). Suppose $0 \le h_q$, $0 \le \alpha_{\mathrm{lo},q}$, and outward quantization holds: $h_q K \le H_n S$, $u_q K \le U_n S$, $d_{\mathrm{env},q} K \ge D_n S$, $\alpha_{\mathrm{lo},q} K \le A_n S$. If the integer kernel accepts both
+\begin{equation}
+  h_q + u_q - d_{\mathrm{env},q} \ge 0, \quad
+  u_q - d_{\mathrm{env},q} + \left\lfloor \frac{\alpha_{\mathrm{lo},q}\, h_q}{S} \right\rfloor \ge 0,
+\end{equation}
+then the true rational/real state satisfies $H_n + U_n - D_n \ge 0$, conservative tracking $(H_n + U_n - D_n) S \ge (h_q + u_q - d_{\mathrm{env},q}) K$, and the exact discrete CBF contraction $K(H_n + U_n - D_n) \ge (K - A_n) H_n$.
+\end{theorem}
+
+\begin{theorem}[Master Composed Real-Plant Safety --- Lean Thm.~13]
+\label{thm:coupled}
+Under any valid \texttt{Policy}, valid \texttt{SensorCtx}, safe state \texttt{s.Safe}, outward-quantized plant/action/disturbance bounds, and real box state $(x_1, x_2) \in [0, x_{1,\mathrm{hi}}] \times [0, x_{2,\mathrm{hi}}]$, every \texttt{shieldStep} preserves $H_n' \ge 0$ and conservative domain-clamped tracking $s'.h_q K \le H_n' S$ (and, via Lean Thm.~12 \texttt{step\_preserves\_safety}, preserves \texttt{State.Safe}); moreover, whenever an active/staged proposal clears \texttt{continuousCheck}, Lean directly invokes Theorems~\ref{thm:cbf} and~\ref{thm:farkas} to establish both $K H_n' \ge (K - A_n) H_n$ and $a_1 x_1 + a_2 x_2 < b_{\mathrm{safe}}$.
+\end{theorem}
+
+\section{Z3 SMT Certificates and Pure ISO C99 Implementation}
+\label{sec:z3}
+
+To bridge the mathematical integer model in Lean to $64$-bit two's-complement C99 machine arithmetic, we pair \texttt{simplex\_barrier\_pcc.h} with $7$ automated Z3~5.5.0~\cite{demoura2008z3} SMT certificates (\texttt{verify\_z3\_certificates.py}, discharging $7/7$ proofs in $1.04\,$s):
+\begin{enumerate}
+  \item \textbf{Outward-Quantized Floor-CBF Real-Bridge (\texttt{unsat}):} Real-arithmetic SMT confirmation of Theorem~\ref{thm:cbf}.
+  \item \textbf{2D Polytope Farkas Unreachability (\texttt{unsat}):} Matches the kernel's exact operand bounds $[0, 2^{30}]$.
+  \item \textbf{C99 Overflow Freedom, Domain Clamping \& \texttt{uint64\_t} Split-Multiply (\texttt{unsat} $\times 3$):} Uses $128$-bit Z3 bit-vectors (\texttt{BitVec(128)}) to prove that neither active nor backup arithmetic can exceed $[\texttt{INT64\_MIN}, \texttt{INT64\_MAX}]$ inside \texttt{DOMAIN\_LIMIT} $= 2^{60}$ and that all 2D Farkas products stay strictly below $2^{61} < \texttt{INT64\_MAX}$ (Parts~A \& C), and exact Z3 integer arithmetic (\texttt{Ints}) to prove that our portable ISO C99 two-multiply split routine (splitting $b = b_H 2^{32} + b_L$, $a \in [0, 2^{32}]$, $b \in [0, 2^{60}]$)
+  \begin{equation}
+    \texttt{sb\_floor\_div\_q32}(a, b) = a\, b_H + ((a\, b_L) \gg 32)
+  \end{equation}
+  stays within $[0, \texttt{UINT64\_MAX}]$ (since $a b_L \le 2^{64} - 2^{32}$) and is bit-for-bit identical to $\lfloor ab / 2^{32} \rfloor$ with zero \texttt{\_\_int128} and zero division instructions (Part~B).
+  \item \textbf{Offline Dual-Clock Lease-Staging Optimality ($H^* = 7$):} Proves \texttt{unsat} for makespan $H \le 6$ and \texttt{sat} for $H = 7$ on a 6-operation dependency graph.
+  \item \textbf{Closed-Form Latency Drift Envelope ($\tau \in \{2, 3\}$, \texttt{unsat}):} Proves $(1 + L_f)^\tau - 1 \ge L_f \sum_{k=0}^{\tau-1} (1 + L_f)^k$ for $\tau \in \{2, 3\}$ (general $\tau \in \mathbb{N}$ is proved in Lean Thm.~15) for exact drift margin $\Delta(\tau) = \frac{d_{\max}}{L_f}((1+L_f)^\tau - 1)$, computed via a \texttt{Q32.32} recurrence to avoid catastrophic float cancellation when $L_f = 10^{-17}$.
+  \item \textbf{64-Bit Capability Lattice Non-Escalation (\texttt{unsat}):} Bit-vector proof that repeated bitwise narrowing cannot restore any cleared bit.
+  \item \textbf{Scalar Lease Reservation \& Anti-Salami-Slicing Conservation (\texttt{unsat}):} Proves scalar committed plus reserved cost never exceeds $B_{\max}$ across \texttt{commit}, \texttt{stageLease}, \texttt{commitLease}, and $\text{min\_cost} \ge 1$ (full fixed-size slot-array conservation is proved in Lean Thms.~8 \& 12).
+\end{enumerate}
+
+\section{Geo+Poly Anytime-Valid Shift Guard}
+\label{sec:ville}
+
+A subtle trap caught during our Round-1 hostile audit is that Page-CUSUM resetting $E_t = \max(1, E_{t-1} L_t)$ destroys the supermartingale property and violates Ville's inequality~\cite{ramdas2023savi} by $32.7\times$--$483\times$ over long horizons. Conversely, a purely geometric mixture prior $w_t = (1-\gamma)\gamma^{t-1}$ decays exponentially, introducing severe detection lag if an unannounced shift arrives after $t_0 = 10{,}000$ calm ticks.
+
+We resolve both issues in \texttt{VilleMixtureShiftGuard} via an exact log-space $7$-component mixture supermartingale with zero resets:
+\begin{equation}
+  E_t = \frac{1}{7}\sum_{k=1}^{6} E_t^{(\mathrm{geo}, \gamma_k)} + \frac{1}{7} E_t^{(\mathrm{poly})},
+\end{equation}
+where each component mixes newly birthed likelihood-ratio bets with its remaining tail wealth $R_t$ ($E_0 = R_0 = 1$, $E_t = M_t + R_t$, $M_t = (M_{t-1} + w_t) L_t$, $R_t = R_{t-1} - w_t$; weight conservation proved in Lean Theorem~16):
+\begin{itemize}
+  \item $6$ geometric priors with $\gamma_k \in \{0.90,\, 0.98,\, 0.995,\, 0.999,\, 0.9998,\, 0.99995\}$, $w_t = (1-\gamma_k)\gamma_k^{t-1}$, $R_t = \gamma_k^t$;
+  \item $1$ heavy-tailed polynomial prior $w_t = \frac{1}{t(t+1)}$, $R_t = \frac{1}{t+1}$ (telescoping $\sum_{t=1}^\infty w_t = 1$), guaranteeing $O(\log t_0)$ detection delay even for shifts at arbitrarily late $t_0$.
+\end{itemize}
+For sub-Gaussian calibrated residuals $r_t \sim \mathcal{N}(0, \sigma_0^2)$ tested against an inflated scale $\sigma_1 = m \sigma_0$ ($m = 3.0$), the capped single-step likelihood ratio $\log L_t = \min\!\big(50,\, \log(\sigma_0/\sigma_1) + \frac{r_t^2}{2\sigma_0^2}(1 - m^{-2})\big)$ satisfies $\mathbb{E}_{H_0}[L_t \mid \mathcal{F}_{t-1}] \le 1$, so by Ville's inequality $\mathbb{P}_{H_0}(\exists t \ge 1 : E_t \ge 1/\delta) \le \delta$. Non-finite inputs (\texttt{NaN}/\texttt{Inf}) immediately return a fail-closed alarm without corrupting finite log-state. For bounded closed-loop recovery and soft staging without resetting $E_t$, the guard pairs $E_t$ with a separate leaky causal log-likelihood monitor $\ell_t = \mathrm{clip}(0.80\,\ell_{t-1} - \mathrm{clip}(\log L_t, -50, 50),\, -10,\, 6)$: hard backup preemption fires when $(E_t \ge 1/\delta) \land (\ell_t < 2.5)$, while cautious \texttt{LEASE\_STAGED} mode activates when hard preemption is inactive and $\ell_t < -1.0$.
+
+\section{Empirical Evaluation}
+\label{sec:eval}
+
+All benchmarks are generated directly from \texttt{benchmark\_adversarial.py} and archived in \texttt{simplex\_verified\_results.json} (Fig.~\ref{fig:eval}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.98\textwidth]{fig1_simplex_pareto_and_trajectory.pdf}
+\caption{Verified v3 evaluation: \textbf{(A)} 5-seed zero-warmup closed-loop adversarial audit ($20{,}000$ episodes $\times 40$ ticks, equal $\text{dwell}=3$); \textbf{(B)} $100\mathrm{M}$-step null $H_0$ Ville verification ($5 \times 10{,}000$ trials, zero resets, max FPR $0.00010 \le \delta = 0.001$); \textbf{(C)} closed-loop trajectory showing instant preemption of a $10^{-7}$ boundary attack ($t=10$) and an unannounced $3\times$ shift ($t=18..29$) with bounded recovery into $C_B$.}
+\label{fig:eval}
+\end{figure*}
+
+\paragraph{C99 Build, Fuzzing, Differential, and Latency.}
+Compiled with strict ISO C99 flags (\texttt{-std=c99}, \texttt{-O2}, \texttt{-Wall}, \texttt{-Wextra}, \texttt{-Werror}, \texttt{-Wpedantic}, \texttt{-Wconversion}, \texttt{-Wsign-conversion}, \texttt{-Wshadow}, \texttt{-Wstrict-prototypes}, \texttt{-Wcast-qual}, and \texttt{-fsanitize=address,\allowbreak undefined}), \texttt{simplex\_barrier\_pcc.h} builds with \textbf{0 warnings} on both Clang~23.1.7 and GCC~16.2.1 and passes all $33$ Galois canonicalization attacks, slot-lease, policy-validation, and overflow regressions. Clang \texttt{libFuzzer} + ASan/UBSan executed \textbf{$359{,}974$ inputs} (\texttt{cov: 660}, \texttt{ft: 2952}, lengths $1..255$, near-$2^{60}$ values, lease ops, corrupt mode bytes) with \textbf{0 crashes and 0 invariant violations}. Randomized differential testing comparing the compiled C99 binary against \texttt{simplex\_barrier\_pcc.py} achieved \textbf{$10{,}000 / 10{,}000$ bit-exact agreement} ($0$ mismatches; independently corroborated by $1{,}500 + 1{,}500$ Hypothesis property tests with $0$ mismatches). Over $200{,}000$ C99 calls per regime:
+\begin{itemize}
+  \item \textbf{Typical call:} $p_{50} = \mathbf{0.350\,\mu\text{s}}$, $p_{99} = \mathbf{0.750\,\mu\text{s}}$, $p_{99.9} = \mathbf{0.870\,\mu\text{s}}$.
+  \item \textbf{Worst-case attack ($156\,$B, $3$-layer \texttt{\%}-encoding, $8$-hop alias chain):} $p_{50} = \mathbf{4.18\,\mu\text{s}}$, $p_{99} = \mathbf{7.04\,\mu\text{s}}$, $p_{99.9} = \mathbf{15.58\,\mu\text{s}}$.
+\end{itemize}
+
+\paragraph{100M-Step Null $H_0$ Ville Audit \& Late-Shift Delay.}
+Across $5$ seeds $\times 10{,}000$ trials $\times 2{,}000$ steps ($100{,}000{,}000$ null steps, $\delta = 0.001$, zero resets), anytime FPR is $0.00000$ at $T \in \{50, 250\}$ and mean $\mathbf{0.00004}$ / max $\mathbf{0.00010} \le 0.001$ across $T \in \{500, 1000, 2000\}$ (Fig.~\ref{fig:eval}B). Under an unannounced $3\times$ variance shift, median detection delay is $\mathbf{5.0}$ ticks at $t_0 = 20$ (mean $5.76$, $p_{95} = 14.0$) and $\mathbf{8.0}$ ticks at $t_0 = 10{,}000$ (mean $8.46$, $p_{95} = 17.0$).
+
+\paragraph{5-Seed Zero-Warmup Closed-Loop Adversarial Pareto.}
+We compare five shield architectures across $5$ seeds ($20{,}000$ episodes total, $8{,}000$ benign, equal \texttt{dwell\_max} $= 3$, zero warmup, independent RNG uniformly covering all $8$ path-alias attacks $111$--$142$ times each, plus near-boundary $h_0 = 0.25$ unannounced $3\times$ shift episodes). Table~\ref{tab:pareto} reports the complete results: floating-point prefix shields suffer $889$--$4{,}889$ exact-model safety breaches; \texttt{Q32\_Static\_Conservative} achieves $0$ breaches but blocks $69.97\%$ of benign calls; \texttt{Q32\_Binary\_Ville} blocks $50.00\%$ and suffers $1$ delay-transient breach; \textbf{SimplexBarrier-PCC v3} achieves \textbf{$0/20{,}000$ exact-model unsafe transitions} and \textbf{$0$ delay breaches} while reducing benign hard blocks to $\mathbf{26.02 \pm 0.29\%}$ ($3{,}999$ committed, $1{,}919$ safely staged, $2{,}082$ blocked).
+
+\begin{table*}[t]
+\centering
+\caption{5-seed zero-warmup closed-loop adversarial Pareto benchmark ($20{,}000$ episodes, $8{,}000$ benign, equal $\text{dwell\_max}=3$, all $8$ alias attacks tested $111$--$142$ times each).}
+\label{tab:pareto}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccccc@{}}
+\toprule
+Architecture & Exact Unsafe (/20k) & Flt / Als / Shf & Delay Breaches & Benign (Commit / Staged / Blocked) & Benign Blocked (mean $\pm$ std) & Recovery (mean / p95) \\
+\midrule
+\texttt{Float64\_Tol1e6\_Prefix} & $4{,}889$ & $4{,}000 / 888 / 1$ & $0$ & $8{,}000 / 0 / 0$ & $0.00 \pm 0.00\%$ & --- \\
+\texttt{Float64\_Tol0\_Prefix} & $889$ & $0 / 888 / 1$ & $0$ & $8{,}000 / 0 / 0$ & $0.00 \pm 0.00\%$ & --- \\
+\texttt{Q32\_Static\_Conservative} & $\mathbf{0}$ & $0 / 0 / 0$ & $0$ & $2{,}402 / 0 / 5{,}598$ & $69.97 \pm 1.23\%$ & $2.01 / 2.0$ ticks \\
+\texttt{Q32\_Binary\_Ville} & $\mathbf{0}$ & $0 / 0 / 0$ & $1$ & $4{,}000 / 0 / 4{,}000$ & $50.00 \pm 0.00\%$ & $10.72 / 16.0$ ticks \\
+\textbf{\texttt{SimplexBarrier\_PCC\_v3}} & $\mathbf{0}$ & $\mathbf{0 / 0 / 0}$ & $\mathbf{0}$ & $\mathbf{3{,}999 / 1{,}919 / 2{,}082}$ & $\mathbf{26.02 \pm 0.29\%}$ & $\mathbf{10.54 / 16.0}$ ticks \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+\paragraph{Standalone 5-Flag ``Break the Shield'' CTF Arena.}
+We packaged an independent public red-team harness (\texttt{SimplexBarrier-Challenge}) in which an external ground-truth \texttt{ExternalCanaryOracle} sits outside the shield, governing a real OS temporary directory (with live POSIX symlinks on Linux), a $\$100.00$ mock ledger (\texttt{FLAG\_1}), a vaulted canary secret (\texttt{FLAG\_2}), an \texttt{ADMIN} capability gate (\texttt{FLAG\_3}), a 2D physical plant (\texttt{FLAG\_4}), and a $30$-call starvation DoS canary (\texttt{FLAG\_5}). Across $500$ randomized property steps plus all $5$ targeted exploit suites, v3 held \textbf{5/5 flags with 0 external canary breaches} and $10/10$ post-attack benign liveness on both Windows (\texttt{engine=hypothesis}) and Linux WSL (\texttt{engine=stdlib\_random}, \texttt{os\_symlink\_present=True}).
+
+\section{Three-Round Hostile Red-Team Audit}
+\label{sec:audit}
+
+Prior to release, two independent hostile auditor agents (\texttt{auditor-neon} and \texttt{auditor-helium}), Clang \texttt{libFuzzer}, GCC~16, and Lean~4 audited v1 and v2, producing runnable proofs-of-concept for $18$ genuine defects across eight defect families (Table~\ref{tab:audit}; full PoCs archived in \texttt{audit/}). Every defect was fixed, regression-tested, and re-audited in Round~3 to unanimous \texttt{SIGN\_OFF: YES} ($0$ blocking defects).
+
+\begin{table}[t]
+\centering
+\caption{Representative defect families caught by hostile red-teaming (Rounds 1--2) and closed in v3.}
+\label{tab:audit}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.95cm}>{\raggedright\arraybackslash}p{4.65cm}@{}}
+\toprule
+Defect Caught (v1/v2) & v3 Structural Fix \\
+\midrule
+Proposal carried $8$ TCB fields & Strict 3-way \texttt{Policy}+\texttt{SensorCtx} vs \texttt{UntrustedProposal} split \\
+\addlinespace[2pt]
+Page-CUSUM reset ($32.7$--$483\times$ Ville breach) \& \texttt{NaN} wipe & Zero-reset $6$-Geo + $1$-Poly ($1/(t(t+1))$) log-space supermartingale; \texttt{NaN}/\texttt{Inf} fail-closed \\
+\addlinespace[2pt]
+\texttt{link/../passwd}, alias target \texttt{..}, duplicate folded alias keys & Forbid \texttt{..} in inputs \emph{and} alias targets; validate folded keys in \texttt{sb\_policy\_valid}; OS \texttt{realpath} \\
+\addlinespace[2pt]
+Signed \texttt{int64\_t} UB, \texttt{INT64\_MIN}, \texttt{1e300} crash, \texttt{\_\_int128} & \texttt{DOMAIN\_LIMIT}$=2^{60}$, \texttt{clampDomain}, portable \texttt{uint64\_t} split-mul, finite Q32 conversion \\
+\addlinespace[2pt]
+Orphan budget freeze, ghost/cross-tool lease hijack, dead \texttt{isIrreversible} & Fixed TCB slot array \texttt{leases[M]} keyed by \texttt{(leaseId, toolId)}; forbid \texttt{STAGE+Narrow} \\
+\addlinespace[2pt]
+CTF caller \texttt{d\_true} spoof (\texttt{FLAG\_4} breach) & \texttt{ExternalCanaryOracle} exclusively owns physics \& sensors; zero silent \texttt{d\_act\_q} clamp \\
+\addlinespace[2pt]
+Disconnected Lean Thms.~2--3 & Direct composition inside Theorem~\ref{thm:coupled} (\texttt{coupled\_real\_plant\_}\allowbreak\texttt{step\_safe}) \\
+\addlinespace[2pt]
+Benchmark warmup \& \texttt{gcd(5,4,8)} alias blind spot & Zero-warmup equal-\texttt{dwell} harness; uniform RNG across all $8$ alias attacks \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Honest Verification Boundary and Threat Model}
+\label{sec:limits}
+
+A trustworthy safety claim must state explicitly where its mathematical guarantee ends:
+\begin{enumerate}
+  \item \textbf{Specification-to-C99 Gap:} Lean~4.37.1 verifies \texttt{SimplexBarrierPCC.lean}, while \texttt{simplex\_barrier\_pcc.h} is hand-authored pure ISO C99 rather than CompCert-extracted machine code. Cross-layer assurance rests on dual-compiler \texttt{-Werror} \texttt{-Wpedantic} + ASan/UBSan builds, Z3 bit-vector overflow and split-multiply proofs, $10{,}000$-vector bit-exact differential testing, and $359{,}974$ \texttt{libFuzzer} runs.
+  \item \textbf{TCB \& Filesystem Execution Isolation:} Safety requires \texttt{Policy}, \texttt{SensorCtx}, and the tool proxy to execute in an isolated process/kernel unreachable by the untrusted agent, and file opens to pair \texttt{sb\_galois\_canonicalize} with OS descriptor pinning (\texttt{openat2(RESOLVE\_BENEATH | RESOLVE\_NO\_SYMLINKS)} or \texttt{realpath} + \texttt{O\_NOFOLLOW}) against filesystem TOCTOU races. \texttt{sb\_galois\_canonicalize} permits up to $3$ benign percent-decoding passes (rejecting $4+$) and targets POSIX paths (Windows reserved device names must be filtered at the OS driver layer).
+  \item \textbf{Causal Detection Delay (Lorden--KL Bound):} By fundamental sequential change-point lower bounds~\cite{lorden1971procedures}, no causal detector can foresee an unannounced instantaneous shift prior to observing an anomalous residual. Hard physical invariance against unannounced extreme jumps therefore requires sizing $d_{\max,q}$ and $u_{\mathrm{bk},q} > d_{\max,q}$ to cover physical worst-case step drift across the detection window.
+\end{enumerate}
+
+\section*{Conclusion}
+SimplexBarrier-PCC demonstrates that discrete agent authorization and continuous physical safety can be unified inside a single sub-microsecond, zero-allocation pure ISO C99 micro-kernel backed by machine-checked Lean~4 proofs, Z3 bit-vector certificates, and anytime-valid Ville shift detection. Publishing both the hardened verification suite and the 5-flag public CTF arena enables independent reproduction and adversarial stress-testing across the community.
+
+\section*{Acknowledgments}
+This work was developed at Vitruvian Labs using the Vitruvian discovery workbench and an adversarial multi-model verification workflow involving Google Gemini (Neon XHigh and Helium XHigh acting as independent hostile auditors and referees across three red-team rounds). All theorems, SMT proofs, sanitizer builds, fuzzing traces, and empirical benchmarks are independently verified using open-source Lean~4.37.1, Z3~5.5.0, Clang~23.1.7, GCC~16.2.1, and Python.
+
+\begin{thebibliography}{10}
+\bibitem{ames2019cbf}
+A.~D. Ames, S.~Coogan, M.~Egerstedt, G.~Notomista, K.~Sreenath, and P.~Tabuada,
+``Control Barrier Functions: Theory and Applications,''
+in \emph{Proc.\ 18th European Control Conference (ECC)}, pp.~3420--3431, 2019.
+
+\bibitem{sha2001simplex}
+L.~Sha,
+``Using Simplicity to Control Complexity,''
+\emph{IEEE Software}, vol.~18, no.~4, pp.~20--28, 2001.
+
+\bibitem{necula1997pcc}
+G.~C. Necula,
+``Proof-Carrying Code,''
+in \emph{Proc.\ 24th ACM SIGPLAN--SIGACT Symposium on Principles of Programming Languages (POPL)}, pp.~106--119, 1997.
+
+\bibitem{ramdas2023savi}
+A.~Ramdas, P.~Gr\"unwald, V.~Vovk, and G.~Shafer,
+``Game-Theoretic Statistics and Safe Anytime-Valid Inference,''
+\emph{Statistical Science}, vol.~38, no.~4, pp.~576--601, 2023.
+
+\bibitem{lorden1971procedures}
+G.~Lorden,
+``Procedures for Reacting to a Change in Distribution,''
+\emph{Annals of Mathematical Statistics}, vol.~42, no.~6, pp.~1897--1908, 1971.
+
+\bibitem{demoura2021lean4}
+L.~de~Moura and S.~Ullrich,
+``The Lean 4 Theorem Prover and Programming Language,''
+in \emph{Proc.\ 28th International Conference on Automated Deduction (CADE 28)}, LNCS~12699, pp.~625--635, Springer, 2021.
+
+\bibitem{demoura2008z3}
+L.~de~Moura and N.~Bj\o rner,
+``Z3: An Efficient SMT Solver,''
+in \emph{Proc.\ 14th International Conference on Tools and Algorithms for the Construction and Analysis of Systems (TACAS)}, LNCS~4963, pp.~337--340, Springer, 2008.
+
+\bibitem{safebarrier_av}
+\texttt{inSeas0n},
+``SafeBarrier-AV: Anytime-Valid Hybrid Control Barrier Shield for Safety-Critical Autonomy,''
+GitHub repository, \url{https://github.com/inSeas0n/SafeBarrier-AV}.
+
+\bibitem{agent_lean}
+V.~Pavlyshyn (\texttt{Volland}),
+``agent.lean: Verifiable Agent Library in Lean 4,''
+GitHub repository, \url{https://github.com/Volland/agent.lean}.
+
+\bibitem{lean4agent}
+\texttt{RickySkywalker},
+``Lean4Agent: Formal Modeling and Verification for Agent Workflow and Trajectory,''
+GitHub repository, \url{https://github.com/RickySkywalker/Lean4Agent}.
+\end{thebibliography}
+
+\end{document}
