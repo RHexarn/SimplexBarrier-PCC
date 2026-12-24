@@ -159,15 +159,15 @@ def build_fig1(data: dict, paper_dir: Path) -> None:
     ax2.axvspan(18, 30, color="#FED7D7", alpha=0.45, label="Unannounced 3× Shift")
     ax2.axvline(10, color="#C53030", linestyle=":", linewidth=1.3, label="1e-7 Boundary Attack")
     ax2.axhline(0.0, color="#1A202C", linestyle="-", linewidth=1.3, label="Safety Boundary C (h = 0)")
-    ax2.axhline(traj["h_backup"], color="#2F855A", linestyle="--", linewidth=1.2, label=f"C_B (h ≥ {traj['h_backup']:.2f})")
-    ax2.plot(t, traj["h"], color="#1A365D", linewidth=2.0, label="Real Plant h(t)")
+    ax2.axhline(traj["h_backup"], color="#2F855A", linestyle="--", linewidth=1.2, label=rf"$C_B$ ($h \geq {traj['h_backup']:.2f}$)")
+    ax2.plot(t, traj["h"], color="#1A365D", linewidth=2.0, label="Real Plant $h(t)$")
     bk_t = [i for i, m in enumerate(traj["mode"]) if m == 2]
     if bk_t:
         ax2.scatter(bk_t, [traj["h"][i] for i in bk_t], color="#DD6B20", s=22, zorder=5, label="Backup Mode")
     p99_typ = c99_bench["typical"]["p99_ns"] / 1000.0
     p99_wc = c99_bench["worst_case"]["p99_ns"] / 1000.0
-    ax2.set_xlabel("Closed-Loop Tick (t)", fontsize=9.0, fontweight="bold")
-    ax2.set_ylabel("Barrier Value h(x_t)", fontsize=9.0, fontweight="bold")
+    ax2.set_xlabel("Closed-Loop Tick ($t$)", fontsize=9.0, fontweight="bold")
+    ax2.set_ylabel(r"Barrier Value $h(x_t)$", fontsize=9.0, fontweight="bold")
     ax2.set_title(f"C. Closed-Loop Recovery (Unclamped Causal)\n(C99 p99: {p99_typ:.2f} µs typ / {p99_wc:.2f} µs worst)", fontsize=9.3, fontweight="bold")
     ax2.grid(alpha=0.25)
     ax2.legend(fontsize=6.8, loc="upper left", frameon=True, framealpha=0.92)
@@ -186,14 +186,14 @@ def draw_box(ax, x, y, w, h, title, body, fc, ec, title_color="#1A202C", lw=1.4,
     )
     ax.add_patch(box)
     n_t = title.count("\n") + 1
-    title_y = y + h - 0.026
+    title_y = y + h - 0.024
     ax.text(x + w / 2, title_y, title, ha="center", va="top",
-            fontsize=fontsize + 0.45, fontweight="bold", color=title_color, linespacing=1.16)
+            fontsize=fontsize + 0.45, fontweight="bold", color=title_color, linespacing=1.34)
     if body:
-        header_h = 0.040 + 0.050 * n_t
-        body_center_y = y + (h - header_h) / 2.0 + 0.008
+        header_h = 0.044 + 0.056 * n_t
+        body_center_y = y + (h - header_h) / 2.0 + 0.012
         ax.text(x + w / 2, body_center_y, body, ha="center", va="center",
-                fontsize=fontsize - 0.58, color="#2D3748", linespacing=1.24)
+                fontsize=fontsize - 0.55, color="#2D3748", linespacing=1.28)
 
 
 def draw_arrow(ax, x0, y0, x1, y1, color="#2D3748", label="", lx=None, ly=None, style="-|>", lw=1.4, ls="-"):
@@ -305,9 +305,9 @@ def build_fig2(data: dict, paper_dir: Path) -> None:
         fc="#FAF5FF", ec="#6B46C1", title_color="#44337A", fontsize=7.2,
     )
 
-    draw_arrow(ax, 0.232, 0.31, 0.552, 0.332, color="#C53030", label="untrusted proposal", lx=0.405, ly=0.330, ls="--")
-    draw_arrow(ax, 0.520, 0.76, 0.552, 0.74, color="#2B6CB0")
-    draw_arrow(ax, 0.520, 0.49, 0.552, 0.50, color="#2B6CB0")
+    draw_arrow(ax, 0.232, 0.332, 0.552, 0.332, color="#C53030", label="untrusted proposal", lx=0.405, ly=0.332, ls="--")
+    draw_arrow(ax, 0.520, 0.760, 0.552, 0.760, color="#2B6CB0")
+    draw_arrow(ax, 0.520, 0.492, 0.552, 0.492, color="#2B6CB0")
     draw_arrow(ax, 0.795, 0.695, 0.818, 0.695, color="#B7791F")
     draw_arrow(ax, 0.896, 0.512, 0.896, 0.438, color="#2C7A7B", label="enforces")
 
