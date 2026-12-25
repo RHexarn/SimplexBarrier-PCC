@@ -2,6 +2,8 @@
 
 **Proof-Carrying Hybrid Runtime Safety Micro-Kernel for Autonomous AI Agents & Robots — Pure ISO C99 Micro-Kernel (`0 malloc`, `0 floats`, `0 __int128`, `0` hot-path divisions), 22 Machine-Checked Pure-`Init` Lean 4.37.1 Theorems (Including String-Level Canonicalizer Soundness), 8 Z3 SMT Certificates, Live Linux `openat2(2)` TOCTOU & Thread-Safe Execution Shim, and Distribution-Free Bounded-Residual Shift Detection.**
 
+**Preprint & Archive (Zenodo v6.1.0):** https://doi.org/10.5281/zenodo.25639511 *(Concept DOI — always resolves to latest: https://doi.org/10.5281/zenodo.25604434)* · **Independent Statement-Level Proof Review:** [`REVIEW_v6.md`](REVIEW_v6.md)
+
 *Project Vitruvian — explicitly differentiated from `SafeBarrier-AV` (standalone continuous AV SOS-CBF) and `agent.lean` (static discrete ACL gates) by unifying a strict 3-way trust-boundary discrete capability/Galois/exact-slot-lease/audit-ring micro-kernel with multi-CBF ($M \le 4$) actuator-bounded sensor-defense-in-depth Q32.32 floor-CBF + first-class integer 1-step jump margin (`Policy.d_jump_q`) + general $N$-dim ($N \le 8$) polytope Farkas dual checking, non-starving anti-DoS proposal rejection, guaranteed monotone non-inflating fail-safe Dual-Clock Simplex backup, a real POSIX `openat2` + mutex execution shim, and both Gaussian-calibrated and distribution-free Hoeffding anytime-valid shift guards.*
 
 ![SimplexBarrier-PCC v6.1 Unclamped Causal Fair-Coverage Audit](fig1_simplex_pareto_and_trajectory.png)

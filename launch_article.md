@@ -1,6 +1,6 @@
 # SimplexBarrier-PCC v6.1: Closing the Gap Between Formal Proofs and the Layer Attackers Actually Hit
 
-**By Roy-Helge Sæternes Olsen (Vitruvian Labs)** · *Proofs, C99 Micro-Kernel & `openat2(2)` Shim: https://github.com/RHexarn/SimplexBarrier-PCC · Public 8-Flag "Break the Shield" CTF: https://github.com/RHexarn/SimplexBarrier-Challenge · v5.1.0 Zenodo Archive (DOI): https://doi.org/10.5281/zenodo.25604435*
+**By Roy-Helge Sæternes Olsen (Vitruvian Labs)** · *Proofs, C99 Micro-Kernel & `openat2(2)` Shim: https://github.com/RHexarn/SimplexBarrier-PCC · Public 8-Flag "Break the Shield" CTF: https://github.com/RHexarn/SimplexBarrier-Challenge · Zenodo v6.1.0 Archive (DOI): https://doi.org/10.5281/zenodo.25639511 (latest: https://doi.org/10.5281/zenodo.25604434)*
 
 ---
 
