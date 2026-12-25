@@ -1,40 +1,30 @@
 /*
- * SimplexBarrier-PCC v5 — Zero-Malloc, Zero-Float Pure ISO C99 Hybrid AI Agent Safety Micro-Kernel
+ * SimplexBarrier-PCC v6 — Zero-Malloc, Zero-Float Pure ISO C99 Hybrid AI Agent Safety Micro-Kernel
  * ================================================================================================
- * Bit-exact companion to `SimplexBarrierPCC.lean` (Lean 4.37.1, 18 theorems, 0 sorry) and
- * `verify_z3_certificates.py` (7/7 Z3 SMT formal certificates).
+ * Bit-exact companion to `simplex_barrier_pcc.py` (v6), `SimplexBarrierPCC.lean`, and
+ * `verify_z3_certificates.py` (8/8 Z3 SMT certificates).
  *
- * Hardening (v5 — Closes ALL Claude v4 CTF & Carbon Hostile Audit Findings):
- *   1. Exact Byte-for-Byte Lease-Slot Path Binding (Closes `FLAG_1_LEDGER_DRAIN` / Case-Swap TOCTOU):
- *      - Both `SB_OP_COMMIT_LEASE` and `SB_OP_ABORT_LEASE` require exact `strcmp` equality on
- *        `s->leases[id].canon_path` regardless of `p->case_insensitive`, matching Lean Thm. 8 and
- *        Z3 Proof 7B literally.
- *   2. Non-Starvation Separation of Untrusted Proposal Rejection vs Environmental Emergencies
- *      (Closes `FLAG_5_STARVATION_DOS`):
- *      - `ctx->e_process_trig` is checked FIRST inside `sb_continuous_check` so malformed proposals
- *        can never mask a true environmental shift alarm.
- *      - When `ctx->e_process_trig == false` (environment, sensor, and state are healthy) and ONLY
- *        an untrusted proposal fails (`SB_ERR_DOMAIN`, `SB_ERR_CBF`, `SB_ERR_FARKAS`), the kernel
- *        rejects the discrete action and executes safe 1-tick backup actuation (`u_exec_q = u_backup_q`,
- *        `continuous_used_backup = true`) IN-MODE without latching multi-tick `SB_MODE_BACKUP`
- *        lockout or wiping unrelated leases.
- *      - Full multi-tick `SB_MODE_BACKUP` dwell recovery + atomic lease abort fires strictly on
- *        real emergencies (`SB_ERR_EPROCESS`, invalid sensor, invalid state, or already in `BACKUP`).
- *   3. Canonical Allowed-Prefix Normalization & Trailing Double-Slash Rejection:
- *      - `sb_is_canonical_config_path` rejects `"/safe//"` (`p[end - 1] == '/'`).
- *      - `sb_galois_canonicalize` normalizes the matched prefix bytes to `pref_norm` so
- *        `"/SAFE/notes.txt"` under `case_insensitive = true` emits `"/safe/notes.txt"`.
- *      - `case_insensitive = false` is the required POSIX default; `case_insensitive = true` is
- *        strictly for case-insensitive filesystems (NTFS / APFS-CI).
- *   4. First-Class Integer 1-Step Jump Margin (`Policy.d_jump_q`):
- *      - `0 <= d_jump_q <= d_max_q` enforced directly inside `sb_continuous_check` in pure integer
- *        Q32.32 (`h_curr_q + u_q - d_jump_q >= 0`), eliminating any external float64 wrapper.
- *   5. Expanded Fail-Safe `d_actual_q` Anchor & Tightened `sb_state_valid`:
- *      - `sb_failsafe_backup` anchors to `ctx->h_meas_q` for any `d_actual_q in [-2^60, 2^60]`
- *        (and zeroes `s->h_q` if `h_meas_q < 0` or `d_actual_q > 2^60`).
- *      - `sb_state_valid` requires `clean_streak < dwell_max`, `(mode != BACKUP || active_cnt == 0)`,
- *        and for active slots `reserved_cost >= 1` + canonical `canon_path` (when non-empty).
- *   6. Pure ISO C99 (`uint64_t` / `int64_t` only; 0 malloc, 0 floats, 0 __int128, 0 hot-path div).
+ * v6 additions (on top of every v5 hardening: exact lease path binding, non-starvation separation of
+ * untrusted-proposal rejects vs. environmental emergencies, canonical prefix normalization,
+ * first-class jump margin, expanded fail-safe anchor, tightened state validation):
+ *   1. Sensor defense-in-depth: independent secondary estimator `h_meas_alt_q` with bounded skew
+ *      `max_sensor_skew_q`, strictly monotone `sensor_seq` (replay / out-of-order frames rejected),
+ *      and physically-bounded upward perception jump (`h_meas <= h_q + u_max + max_h_jump`).
+ *      Any failure => fail-safe BACKUP (`u_backup_q`, atomic lease wipe, `clean_streak = 0`).
+ *   2. General N-dim (N <= SB_MAX_DIM = 8) Farkas polytope certificate with coefficients bounded by
+ *      SB_FARKAS_LIMIT = 2^27 (8 * 2^27 * 2^27 = 2^57 < INT64_MAX) and multi-CBF composition
+ *      (M <= SB_MAX_CBFS = 4 barriers enforced simultaneously, shared scalar actuator `u_q`).
+ *   3. Per-tool cumulative budgets (`tool_cap`, leases included), tumbling-window rate limits keyed on
+ *      the trusted `sensor_seq` clock, capability expiry (`cap_expires_seq`) + `sb_revoke_caps`, and a
+ *      zero-malloc hash-chained (splitmix64 / FNV-1a-64) append-only audit ring written on EVERY
+ *      `sb_shield_step` call (grant OR deny) with `sb_audit_verify_chain`.
+ *   4. Canonicalizer amplification cut: alias substitution splices canonical `target + suffix`
+ *      directly (O(len), no reparse) and `sb_shield_step` skips redundant per-call re-validation of
+ *      the already-validated alias table / prefix. Output is bit-for-bit identical to v5.
+ *   5. Pure ISO C99 (`uint64_t` / `int64_t` only; 0 malloc, 0 floats, 0 __int128, 0 hot-path div).
+ *
+ * Concurrency contract: every function here is re-entrant but NOT thread-safe on a shared
+ * `sb_state_t`; callers must serialize all writers (see `sb_exec_shim.h`).
  */
 
 #ifndef SIMPLEX_BARRIER_PCC_H
@@ -51,12 +41,21 @@ extern "C" {
 
 #define SB_SCALE_Q32        ((int64_t)4294967296LL)          /* 2^32 */
 #define SB_DOMAIN_LIMIT_Q32 ((int64_t)1152921504606846976LL) /* 2^60 (~2.68e8 real units) */
-#define SB_FARKAS_LIMIT     ((int64_t)1073741824LL)          /* 2^30 (products <= 2^61 < INT64_MAX) */
+#define SB_FARKAS_LIMIT     ((int64_t)134217728LL)           /* 2^27: 8 * 2^27 * 2^27 = 2^57 */
 #define SB_MAX_PATH         256u
 #define SB_MAX_DECODE_PASS  4u
 #define SB_MAX_ALIAS_HOPS   8u
 #define SB_MAX_DWELL        1024u
 #define SB_MAX_LEASES       64u
+#define SB_MAX_DIM          8u
+#define SB_MAX_CBFS         4u
+#define SB_MAX_TOOLS        16u
+#define SB_AUDIT_RING       64u   /* MUST be a power of two */
+#define SB_MAX_WINDOW_TICKS 1024u
+#define SB_FNV64_OFFSET     0xcbf29ce484222325ULL
+#define SB_FNV64_PRIME      0x00000100000001b3ULL
+
+typedef char sb_static_assert_audit_ring_pow2[((SB_AUDIT_RING & (SB_AUDIT_RING - 1u)) == 0u) ? 1 : -1];
 
 typedef enum {
     SB_MODE_ACTIVE       = 0,
@@ -86,8 +85,19 @@ typedef enum {
     SB_ERR_BLAST_CAP      = 11,
     SB_ERR_LEASE_STAGE    = 12,
     SB_ERR_LEASE_STATE    = 13,
-    SB_ERR_IN_BACKUP      = 14
+    SB_ERR_IN_BACKUP      = 14,
+    SB_ERR_RATE_LIMIT     = 15,
+    SB_ERR_CAP_EXPIRED    = 16
 } sb_reason_t;
+
+typedef enum {
+    SB_AUDIT_KIND_STEP   = 0,
+    SB_AUDIT_KIND_REVOKE = 1
+} sb_audit_kind_t;
+
+#define SB_AUDIT_FLAG_GRANTED        1u
+#define SB_AUDIT_FLAG_USED_BACKUP    2u
+#define SB_AUDIT_FLAG_LEASES_ABORTED 4u
 
 typedef struct {
     const char *alias;
@@ -97,9 +107,12 @@ typedef struct {
 typedef struct {
     uint32_t tool_id;
     uint64_t req_cap;
-    uint64_t min_cost;        /* >= 1 required when is_irreversible == true */
+    uint64_t min_cost;             /* >= 1 required when is_irreversible == true */
     bool     is_irreversible;
     bool     requires_path;
+    uint64_t tool_cap;             /* 0 = no per-tool cap; >0 = max cumulative spend (+leases), <= blast_cap */
+    uint32_t max_calls_per_window; /* 0 = unlimited */
+    uint32_t window_ticks;         /* [1, 1024] when max_calls_per_window > 0; else <= 1024 (ignored) */
 } sb_tool_rule_t;
 
 typedef struct {
@@ -110,38 +123,40 @@ typedef struct {
 } sb_lease_slot_t;
 
 typedef struct {
-    int64_t                 alpha_lo_q;        /* [0, 2^32] */
-    int64_t                 d_max_q;           /* [0, 2^60] */
-    int64_t                 d_jump_q;          /* [0, d_max_q]: 0 = agile, d_max_q = 1-step jump-safe */
-    int64_t                 u_min_q;           /* [-2^60, u_backup_q] */
-    int64_t                 u_max_q;           /* [u_backup_q, 2^60] */
-    int64_t                 u_backup_q;        /* (d_max_q, u_max_q] */
-    int64_t                 h_backup_q;        /* [0, 2^60] */
-    int64_t                 a1;                /* [0, 2^30] */
-    int64_t                 a2;                /* [0, 2^30] */
-    int64_t                 b_safe;            /* [0, 2^30] */
+    uint32_t                n_cbfs;                     /* [1, SB_MAX_CBFS] */
+    int64_t                 alpha_lo_q[SB_MAX_CBFS];    /* [0, 2^32] */
+    int64_t                 d_max_q[SB_MAX_CBFS];       /* [0, 2^60] */
+    int64_t                 d_jump_q[SB_MAX_CBFS];      /* [0, d_max_q[k]] */
+    int64_t                 h_backup_q[SB_MAX_CBFS];    /* [0, 2^60] */
+    int64_t                 u_min_q;                    /* [-2^60, u_backup_q] */
+    int64_t                 u_max_q;                    /* [u_backup_q, 2^60] */
+    int64_t                 u_backup_q;                 /* > d_max_q[k] for all k < n_cbfs */
+    uint32_t                n_dims;                     /* [1, SB_MAX_DIM] */
+    int64_t                 a[SB_MAX_DIM];              /* [0, 2^27] */
+    int64_t                 b_safe;                     /* [0, 2^27] */
+    int64_t                 max_sensor_skew_q;          /* [0, 2^60] */
+    int64_t                 max_h_jump_q;               /* [0, 2^60] */
     uint64_t                blast_cap;
-    uint32_t                max_staged_leases; /* [1, SB_MAX_LEASES] */
-    uint32_t                dwell_max;         /* [1, SB_MAX_DWELL] */
+    uint32_t                max_staged_leases;          /* [1, SB_MAX_LEASES] */
+    uint32_t                dwell_max;                  /* [1, SB_MAX_DWELL] */
     const sb_tool_rule_t   *tools;
-    size_t                  n_tools;
+    size_t                  n_tools;                    /* [0, SB_MAX_TOOLS] */
     const sb_alias_entry_t *aliases;
     size_t                  n_aliases;
     const char             *allowed_prefix;
-    bool                    case_insensitive;  /* false on POSIX; true ONLY on NTFS/APFS-CI */
+    bool                    case_insensitive;           /* false on POSIX; true ONLY on NTFS/APFS-CI */
 } sb_policy_t;
 
-/* Trusted sensor / estimator / shift-guard context (TCB).
- * h_meas_q is the trusted sensor-measured barrier value in [0, 2^60].
- * x1_hi, x2_hi are non-negative integer polytope bounds in [0, 2^30]. */
+/* Trusted sensor / estimator / shift-guard context (TCB). Entries k >= n_cbfs / j >= n_dims ignored. */
 typedef struct {
-    int64_t h_meas_q;
-    int64_t d_env_q;
-    int64_t d_actual_q;
-    int64_t x1_hi;
-    int64_t x2_hi;
-    bool    e_process_trig;
-    bool    soft_stage;
+    int64_t  h_meas_q[SB_MAX_CBFS];     /* primary estimator, [0, 2^60] */
+    int64_t  h_meas_alt_q[SB_MAX_CBFS]; /* independent secondary estimator, [0, 2^60] */
+    int64_t  d_env_q[SB_MAX_CBFS];      /* [0, d_max_q[k]] */
+    int64_t  d_actual_q[SB_MAX_CBFS];   /* [-2^60, min(d_env_q[k], d_max_q[k])] */
+    int64_t  x_hi[SB_MAX_DIM];          /* [0, 2^27] */
+    uint64_t sensor_seq;                /* strictly increasing frame counter */
+    bool     e_process_trig;
+    bool     soft_stage;
 } sb_sensor_ctx_t;
 
 /* Untrusted AI / QP proposal (ZERO TCB security fields!). */
@@ -151,29 +166,54 @@ typedef struct {
     size_t         raw_path_len;
     int64_t        u_q;
     int64_t        farkas_lam0;
-    int64_t        farkas_lam1;
-    int64_t        farkas_lam2;
+    int64_t        farkas_lam[SB_MAX_DIM];
     uint64_t       atten_cap_mask;
     uint64_t       extra_cost;
     uint32_t       lease_id;
     sb_action_op_t op;
 } sb_proposal_t;
 
-/* Trusted micro-kernel state (with fixed-size path+cost-bound TCB lease slot table). */
 typedef struct {
-    int64_t         h_q;
-    uint64_t        cap_mask;
-    uint64_t        blast_used;
-    sb_lease_slot_t leases[SB_MAX_LEASES];
-    sb_mode_t       mode;
-    uint32_t        clean_streak;
+    uint64_t seq;        /* 1-based append index */
+    uint64_t sensor_seq;
+    uint64_t prev_hash;
+    uint64_t entry_hash;
+    uint64_t eff_cost;
+    uint64_t cap_mask;   /* after the step */
+    uint64_t blast_used; /* after the step */
+    uint64_t path_hash;  /* FNV-1a-64 of granted canon_path ("" -> SB_FNV64_OFFSET) */
+    uint32_t tool_id;
+    uint32_t lease_id;
+    uint8_t  kind;
+    uint8_t  reason;
+    uint8_t  op;
+    uint8_t  flags;
+} sb_audit_entry_t;
+
+/* Trusted micro-kernel state. Per-tool arrays are indexed by POSITION in `p->tools`. */
+typedef struct {
+    int64_t          h_q[SB_MAX_CBFS];
+    uint64_t         cap_mask;
+    uint64_t         blast_used;
+    sb_lease_slot_t  leases[SB_MAX_LEASES];
+    sb_mode_t        mode;
+    uint32_t         clean_streak;
+    uint64_t         last_sensor_seq;
+    bool             has_stepped;
+    uint64_t         cap_expires_seq;   /* 0 = non-expiring */
+    uint64_t         tool_used[SB_MAX_TOOLS];
+    uint32_t         tool_win_count[SB_MAX_TOOLS];
+    uint64_t         tool_win_start[SB_MAX_TOOLS];
+    sb_audit_entry_t audit_ring[SB_AUDIT_RING];
+    uint64_t         audit_seq;
+    uint64_t         audit_head_hash;   /* 0 = genesis */
 } sb_state_t;
 
 /* Kernel execution grant emitted directly to actuator / tool proxy. */
 typedef struct {
     bool           discrete_granted;
     bool           continuous_used_backup;
-    bool           leases_aborted; /* true whenever backup/narrowing cleared active lease slots */
+    bool           leases_aborted; /* true whenever backup/narrowing/expiry cleared active lease slots */
     sb_reason_t    reason;
     int64_t        u_exec_q;
     uint32_t       tool_id;
@@ -183,9 +223,10 @@ typedef struct {
     char           canon_path[SB_MAX_PATH];
 } sb_exec_grant_t;
 
+/* Broadcasts h_q to all SB_MAX_CBFS barriers (override individual entries afterwards if needed). */
 static inline void sb_state_init(sb_state_t *s, int64_t h_q, uint64_t cap_mask) {
     memset(s, 0, sizeof(*s));
-    s->h_q      = h_q;
+    for (uint32_t k = 0u; k < SB_MAX_CBFS; k++) s->h_q[k] = h_q;
     s->cap_mask = cap_mask;
     s->mode     = SB_MODE_ACTIVE;
 }
@@ -209,6 +250,15 @@ static inline int64_t sb_floor_div_q32(uint64_t ua, uint64_t ub) {
     uint64_t b_hi = ub >> 32;
     uint64_t b_lo = ub & 0xFFFFFFFFULL;
     return (int64_t)(ua * b_hi + ((ua * b_lo) >> 32));
+}
+
+/* Overflow-free guarded budget check: used + resv + cost <= cap (Z3 Proof 8D). */
+static inline bool sb_budget_fits(uint64_t cap, uint64_t used, uint64_t resv, uint64_t cost) {
+    if (used > cap) return false;
+    uint64_t rem = cap - used;
+    if (resv > rem) return false;
+    rem -= resv;
+    return cost <= rem;
 }
 
 /* ============================================================================
@@ -352,6 +402,87 @@ static inline bool sb_build_canon_from_raw(const char *in, char *out, size_t cap
     return true;
 }
 
+/* v6 fast path. PRECONDITION: `allowed_prefix` passes sb_is_canonical_config_path(.., true) and
+ * `aliases` passes sb_aliases_valid (both are enforced once by sb_policy_valid).
+ * Because every alias target is canonical (no trailing '/', valid segments) and the working buffer is
+ * canonical, `target + suffix` is already canonical: v5's re-parse via sb_build_canon_from_raw is the
+ * identity on it (modulo the identical `< SB_MAX_PATH` length check), so splicing is bit-exact. */
+static inline bool sb_galois_canonicalize_prevalidated(
+    const char             *raw_path,
+    size_t                  raw_len,
+    const sb_alias_entry_t *aliases,
+    size_t                  n_aliases,
+    const char             *allowed_prefix,
+    bool                    case_insensitive,
+    char                   *out_canon,
+    size_t                  out_cap
+) {
+    if (!out_canon || out_cap < SB_MAX_PATH) return false;
+    out_canon[0] = '\0';
+    if (!raw_path || !allowed_prefix) return false;
+    if (raw_len == 0u || raw_len >= SB_MAX_PATH) return false;
+    if (memchr(raw_path, '\0', raw_len) != NULL) return false;
+
+    char  buf_a[SB_MAX_PATH];
+    char  buf_b[SB_MAX_PATH];
+    char *cur = buf_a;
+    char *nxt = buf_b;
+    char *tmp;
+    memcpy(cur, raw_path, raw_len);
+    cur[raw_len] = '\0';
+
+    bool still_changing = false;
+    for (size_t pass = 0u; pass < SB_MAX_DECODE_PASS; pass++) {
+        bool changed = false;
+        if (!sb_decode_once(cur, nxt, SB_MAX_PATH, &changed)) return false;
+        tmp = cur; cur = nxt; nxt = tmp;
+        still_changing = changed;
+        if (!changed) break;
+    }
+    if (still_changing || strchr(cur, '%') != NULL) return false;
+
+    if (!sb_build_canon_from_raw(cur, nxt, SB_MAX_PATH)) return false;
+    tmp = cur; cur = nxt; nxt = tmp;
+    size_t clen = strlen(cur);
+
+    /* Confluent longest-prefix-first alias resolution with O(len) canonical splicing */
+    for (size_t hop = 0u; hop <= SB_MAX_ALIAS_HOPS; hop++) {
+        size_t best_idx = n_aliases;
+        size_t best_len = 0u;
+        for (size_t a = 0u; a < n_aliases; a++) {
+            size_t alen = strlen(aliases[a].alias);
+            if (clen >= alen && alen > best_len &&
+                sb_str_eq_ci(cur, aliases[a].alias, alen, case_insensitive) &&
+                (cur[alen] == '\0' || cur[alen] == '/')) {
+                best_len = alen;
+                best_idx = a;
+            }
+        }
+        if (best_idx == n_aliases) break;
+        if (hop == SB_MAX_ALIAS_HOPS) return false;
+
+        size_t tlen = strlen(aliases[best_idx].target);
+        size_t slen = clen - best_len;
+        if (tlen + slen >= SB_MAX_PATH) return false;
+        memcpy(nxt, aliases[best_idx].target, tlen);
+        memcpy(nxt + tlen, cur + best_len, slen + 1u);
+        tmp = cur; cur = nxt; nxt = tmp;
+        clen = tlen + slen;
+    }
+
+    /* pref_norm == allowed_prefix minus its optional trailing '/' (canonical by precondition) */
+    size_t plen = strlen(allowed_prefix);
+    if (plen > 0u && allowed_prefix[plen - 1u] == '/') plen--;
+    if (clen <= plen) return false;
+    if (!sb_str_eq_ci(cur, allowed_prefix, plen, case_insensitive) || cur[plen] != '/') return false;
+
+    /* Always normalize matched prefix bytes to canonical `pref_norm` (closes `/SAFE/notes.txt`!) */
+    memcpy(out_canon, allowed_prefix, plen);
+    memcpy(out_canon + plen, cur + plen, clen - plen + 1u);
+    return true;
+}
+
+/* Public, self-validating entry point (exact v5 semantics). */
 static inline bool sb_galois_canonicalize(
     const char             *raw_path,
     size_t                  raw_len,
@@ -364,73 +495,100 @@ static inline bool sb_galois_canonicalize(
 ) {
     if (!out_canon || out_cap < SB_MAX_PATH) return false;
     out_canon[0] = '\0';
-
     if (!raw_path || !allowed_prefix) return false;
     if (raw_len == 0u || raw_len >= SB_MAX_PATH) return false;
     if (!sb_is_canonical_config_path(allowed_prefix, true)) return false;
     if (!sb_aliases_valid(aliases, n_aliases, case_insensitive)) return false;
+    return sb_galois_canonicalize_prevalidated(raw_path, raw_len, aliases, n_aliases, allowed_prefix,
+                                               case_insensitive, out_canon, out_cap);
+}
 
-    for (size_t i = 0u; i < raw_len; i++) {
-        if (raw_path[i] == '\0') return false;
+/* ============================================================================
+ * HASH-CHAINED APPEND-ONLY AUDIT RING
+ * ============================================================================ */
+
+static inline uint64_t sb_mix64(uint64_t x) {
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
+
+static inline uint64_t sb_fnv1a64_str(const char *str) {
+    uint64_t h = SB_FNV64_OFFSET;
+    for (size_t i = 0u; str[i] != '\0'; i++) {
+        h ^= (uint64_t)(unsigned char)str[i];
+        h *= SB_FNV64_PRIME;
     }
+    return h;
+}
 
-    char buf_a[SB_MAX_PATH];
-    char buf_b[SB_MAX_PATH];
-    memcpy(buf_a, raw_path, raw_len);
-    buf_a[raw_len] = '\0';
+/* entry_hash = fold(prev_hash, [seq, sensor_seq, kind, reason, op, flags, tool_id, lease_id,
+ *                               eff_cost, cap_mask, blast_used, path_hash]) with h = mix64(h ^ w). */
+static inline uint64_t sb_audit_entry_hash(const sb_audit_entry_t *e) {
+    uint64_t w[12];
+    w[0]  = e->seq;
+    w[1]  = e->sensor_seq;
+    w[2]  = (uint64_t)e->kind;
+    w[3]  = (uint64_t)e->reason;
+    w[4]  = (uint64_t)e->op;
+    w[5]  = (uint64_t)e->flags;
+    w[6]  = (uint64_t)e->tool_id;
+    w[7]  = (uint64_t)e->lease_id;
+    w[8]  = e->eff_cost;
+    w[9]  = e->cap_mask;
+    w[10] = e->blast_used;
+    w[11] = e->path_hash;
+    uint64_t h = e->prev_hash;
+    for (size_t i = 0u; i < 12u; i++) h = sb_mix64(h ^ w[i]);
+    return h;
+}
 
-    bool still_changing = false;
-    for (size_t pass = 0u; pass < SB_MAX_DECODE_PASS; pass++) {
-        bool changed = false;
-        if (!sb_decode_once(buf_a, buf_b, sizeof(buf_b), &changed)) return false;
-        memcpy(buf_a, buf_b, sizeof(buf_a));
-        still_changing = changed;
-        if (!changed) break;
+static inline void sb_audit_append(
+    sb_state_t *s, sb_audit_kind_t kind, uint64_t sensor_seq, const sb_exec_grant_t *g
+) {
+    if (s->audit_seq == UINT64_MAX) return; /* saturate; never wrap to 0 */
+    s->audit_seq += 1u;
+    sb_audit_entry_t *e = &s->audit_ring[(s->audit_seq - 1u) & (uint64_t)(SB_AUDIT_RING - 1u)];
+    memset(e, 0, sizeof(*e));
+    e->seq        = s->audit_seq;
+    e->sensor_seq = sensor_seq;
+    e->prev_hash  = s->audit_head_hash;
+    e->kind       = (uint8_t)kind;
+    e->reason     = (uint8_t)g->reason;
+    e->op         = (uint8_t)g->op;
+    e->flags      = (uint8_t)((g->discrete_granted ? SB_AUDIT_FLAG_GRANTED : 0u) |
+                              (g->continuous_used_backup ? SB_AUDIT_FLAG_USED_BACKUP : 0u) |
+                              (g->leases_aborted ? SB_AUDIT_FLAG_LEASES_ABORTED : 0u));
+    e->tool_id    = g->tool_id;
+    e->lease_id   = g->lease_id;
+    e->eff_cost   = g->eff_cost;
+    e->cap_mask   = s->cap_mask;
+    e->blast_used = s->blast_used;
+    e->path_hash  = sb_fnv1a64_str(g->canon_path);
+    e->entry_hash = sb_audit_entry_hash(e);
+    s->audit_head_hash = e->entry_hash;
+}
+
+/* Verifies the retained window (last min(audit_seq, SB_AUDIT_RING) entries): contiguous seq numbers,
+ * correct per-entry hashes, prev->entry linkage, genesis (prev_hash == 0) when seq == 1, and that the
+ * newest entry equals `audit_head_hash` (which commits to the ENTIRE history, ring-evicted included). */
+static inline bool sb_audit_verify_chain(const sb_state_t *s) {
+    if (!s) return false;
+    if (s->audit_seq == 0u) return s->audit_head_hash == 0u;
+    uint64_t n     = (s->audit_seq < (uint64_t)SB_AUDIT_RING) ? s->audit_seq : (uint64_t)SB_AUDIT_RING;
+    uint64_t first = s->audit_seq - n + 1u;
+    uint64_t prev  = 0u;
+    for (uint64_t i = 0u; i < n; i++) {
+        uint64_t q = first + i;
+        const sb_audit_entry_t *e = &s->audit_ring[(q - 1u) & (uint64_t)(SB_AUDIT_RING - 1u)];
+        if (e->seq != q) return false;
+        if (q == 1u && e->prev_hash != 0u) return false;
+        if (i > 0u && e->prev_hash != prev) return false;
+        if (sb_audit_entry_hash(e) != e->entry_hash) return false;
+        prev = e->entry_hash;
     }
-    if (still_changing || strchr(buf_a, '%') != NULL) return false;
-
-    if (!sb_build_canon_from_raw(buf_a, buf_b, sizeof(buf_b))) return false;
-    memcpy(buf_a, buf_b, sizeof(buf_a));
-
-    /* Confluent longest-prefix-first alias resolution (pre-canonicalized targets, zero `..`) */
-    for (size_t hop = 0u; hop <= SB_MAX_ALIAS_HOPS; hop++) {
-        size_t best_idx = n_aliases;
-        size_t best_len = 0u;
-        size_t clen = strlen(buf_a);
-
-        for (size_t a = 0u; a < n_aliases; a++) {
-            size_t alen = strlen(aliases[a].alias);
-            if (clen >= alen && alen > best_len &&
-                sb_str_eq_ci(buf_a, aliases[a].alias, alen, case_insensitive) &&
-                (buf_a[alen] == '\0' || buf_a[alen] == '/')) {
-                best_len = alen;
-                best_idx = a;
-            }
-        }
-        if (best_idx == n_aliases) break;
-        if (hop == SB_MAX_ALIAS_HOPS) return false;
-
-        size_t tlen = strlen(aliases[best_idx].target);
-        size_t slen = clen - best_len;
-        if (tlen + slen >= SB_MAX_PATH) return false;
-        memcpy(buf_b, aliases[best_idx].target, tlen);
-        memcpy(buf_b + tlen, buf_a + best_len, slen + 1u);
-        if (!sb_build_canon_from_raw(buf_b, buf_a, sizeof(buf_a))) return false;
-    }
-
-    char pref_norm[SB_MAX_PATH];
-    if (!sb_build_canon_from_raw(allowed_prefix, pref_norm, sizeof(pref_norm))) {
-        return false;
-    }
-    size_t plen = strlen(pref_norm);
-    size_t clen = strlen(buf_a);
-    if (clen <= plen) return false;
-    if (!sb_str_eq_ci(buf_a, pref_norm, plen, case_insensitive) || buf_a[plen] != '/') return false;
-
-    /* Always normalize matched prefix bytes to canonical `pref_norm` (closes `/SAFE/notes.txt` mismatch!) */
-    memcpy(buf_a, pref_norm, plen);
-    memcpy(out_canon, buf_a, clen + 1u);
-    return true;
+    return prev == s->audit_head_hash;
 }
 
 /* ============================================================================
@@ -453,7 +611,6 @@ static inline bool sb_sum_leases_checked(
                 resv > (p->blast_cap - s->leases[i].reserved_cost)) {
                 return false;
             }
-            /* Verify canon_path is properly NUL-terminated and canonical (if non-empty) */
             if (memchr(s->leases[i].canon_path, '\0', SB_MAX_PATH) == NULL) return false;
             if (s->leases[i].canon_path[0] != '\0' &&
                 !sb_is_canonical_config_path(s->leases[i].canon_path, false)) {
@@ -468,6 +625,15 @@ static inline bool sb_sum_leases_checked(
     return true;
 }
 
+/* Sum of active lease reservations for one tool_id (bounded by blast_cap once leases are validated). */
+static inline uint64_t sb_tool_resv(const sb_policy_t *p, const sb_state_t *s, uint32_t tool_id) {
+    uint64_t r = 0u;
+    for (uint32_t i = 0u; i < p->max_staged_leases && i < SB_MAX_LEASES; i++) {
+        if (s->leases[i].active && s->leases[i].tool_id == tool_id) r += s->leases[i].reserved_cost;
+    }
+    return r;
+}
+
 static inline bool sb_clear_all_leases(sb_state_t *s) {
     bool any = false;
     for (uint32_t i = 0u; i < SB_MAX_LEASES; i++) {
@@ -479,23 +645,35 @@ static inline bool sb_clear_all_leases(sb_state_t *s) {
 
 static inline bool sb_policy_valid(const sb_policy_t *p) {
     if (!p) return false;
-    if (p->alpha_lo_q < 0 || p->alpha_lo_q > SB_SCALE_Q32) return false;
-    if (p->d_max_q < 0 || p->d_max_q > SB_DOMAIN_LIMIT_Q32) return false;
-    if (p->d_jump_q < 0 || p->d_jump_q > p->d_max_q) return false;
+    if (p->n_cbfs < 1u || p->n_cbfs > SB_MAX_CBFS) return false;
+    if (p->n_dims < 1u || p->n_dims > SB_MAX_DIM) return false;
+    if (p->u_max_q > SB_DOMAIN_LIMIT_Q32 || p->u_backup_q > p->u_max_q) return false;
     if (p->u_min_q < -SB_DOMAIN_LIMIT_Q32 || p->u_min_q > p->u_backup_q) return false;
-    if (p->u_backup_q <= p->d_max_q || p->u_backup_q > p->u_max_q) return false;
-    if (p->u_max_q > SB_DOMAIN_LIMIT_Q32) return false;
-    if (p->h_backup_q < 0 || p->h_backup_q > SB_DOMAIN_LIMIT_Q32) return false;
-    if (p->a1 < 0 || p->a1 > SB_FARKAS_LIMIT) return false;
-    if (p->a2 < 0 || p->a2 > SB_FARKAS_LIMIT) return false;
+    for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+        if (p->alpha_lo_q[k] < 0 || p->alpha_lo_q[k] > SB_SCALE_Q32) return false;
+        if (p->d_max_q[k] < 0 || p->d_max_q[k] > SB_DOMAIN_LIMIT_Q32) return false;
+        if (p->d_jump_q[k] < 0 || p->d_jump_q[k] > p->d_max_q[k]) return false;
+        if (p->h_backup_q[k] < 0 || p->h_backup_q[k] > SB_DOMAIN_LIMIT_Q32) return false;
+        if (p->u_backup_q <= p->d_max_q[k]) return false;
+    }
+    for (uint32_t j = 0u; j < p->n_dims; j++) {
+        if (p->a[j] < 0 || p->a[j] > SB_FARKAS_LIMIT) return false;
+    }
     if (p->b_safe < 0 || p->b_safe > SB_FARKAS_LIMIT) return false;
+    if (p->max_sensor_skew_q < 0 || p->max_sensor_skew_q > SB_DOMAIN_LIMIT_Q32) return false;
+    if (p->max_h_jump_q < 0 || p->max_h_jump_q > SB_DOMAIN_LIMIT_Q32) return false;
     if (p->max_staged_leases < 1u || p->max_staged_leases > SB_MAX_LEASES) return false;
     if (p->dwell_max < 1u || p->dwell_max > SB_MAX_DWELL) return false;
+    if (p->n_tools > SB_MAX_TOOLS) return false;
     if (p->n_tools > 0u && !p->tools) return false;
     for (size_t i = 0u; i < p->n_tools; i++) {
-        if (p->tools[i].is_irreversible && p->tools[i].min_cost < 1u) return false;
+        const sb_tool_rule_t *t = &p->tools[i];
+        if (t->is_irreversible && t->min_cost < 1u) return false;
+        if (t->tool_cap > p->blast_cap) return false;
+        if (t->window_ticks > SB_MAX_WINDOW_TICKS) return false;
+        if (t->max_calls_per_window > 0u && t->window_ticks < 1u) return false;
         for (size_t j = 0u; j < i; j++) {
-            if (p->tools[i].tool_id == p->tools[j].tool_id) return false;
+            if (t->tool_id == p->tools[j].tool_id) return false;
         }
     }
     if (!sb_is_canonical_config_path(p->allowed_prefix, true)) return false;
@@ -503,15 +681,24 @@ static inline bool sb_policy_valid(const sb_policy_t *p) {
     return true;
 }
 
+/* Static (state-independent) sensor frame validation incl. dual-estimator skew. */
 static inline bool sb_sensor_valid(const sb_policy_t *p, const sb_sensor_ctx_t *ctx) {
     if (!p || !ctx) return false;
-    if (ctx->h_meas_q < 0 || ctx->h_meas_q > SB_DOMAIN_LIMIT_Q32) return false;
-    if (ctx->d_env_q < 0 || ctx->d_env_q > p->d_max_q) return false;
-    if (ctx->d_actual_q < -SB_DOMAIN_LIMIT_Q32 || ctx->d_actual_q > ctx->d_env_q || ctx->d_actual_q > p->d_max_q) {
-        return false;
+    for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+        int64_t hm = ctx->h_meas_q[k];
+        int64_t ha = ctx->h_meas_alt_q[k];
+        if (hm < 0 || hm > SB_DOMAIN_LIMIT_Q32) return false;
+        if (ha < 0 || ha > SB_DOMAIN_LIMIT_Q32) return false;
+        if (hm - ha > p->max_sensor_skew_q || ha - hm > p->max_sensor_skew_q) return false;
+        if (ctx->d_env_q[k] < 0 || ctx->d_env_q[k] > p->d_max_q[k]) return false;
+        if (ctx->d_actual_q[k] < -SB_DOMAIN_LIMIT_Q32 || ctx->d_actual_q[k] > ctx->d_env_q[k] ||
+            ctx->d_actual_q[k] > p->d_max_q[k]) {
+            return false;
+        }
     }
-    if (ctx->x1_hi < 0 || ctx->x1_hi > SB_FARKAS_LIMIT) return false;
-    if (ctx->x2_hi < 0 || ctx->x2_hi > SB_FARKAS_LIMIT) return false;
+    for (uint32_t j = 0u; j < p->n_dims; j++) {
+        if (ctx->x_hi[j] < 0 || ctx->x_hi[j] > SB_FARKAS_LIMIT) return false;
+    }
     return true;
 }
 
@@ -519,67 +706,89 @@ static inline bool sb_state_valid(
     const sb_policy_t *p, const sb_state_t *s, uint64_t *out_resv, uint32_t *out_active
 ) {
     if (!p || !s) return false;
-    if (s->h_q < 0 || s->h_q > SB_DOMAIN_LIMIT_Q32) return false;
+    for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+        if (s->h_q[k] < 0 || s->h_q[k] > SB_DOMAIN_LIMIT_Q32) return false;
+    }
     if (s->mode != SB_MODE_ACTIVE && s->mode != SB_MODE_LEASE_STAGED && s->mode != SB_MODE_BACKUP) return false;
     if (s->clean_streak >= p->dwell_max) return false;
     if (!sb_sum_leases_checked(p, s, out_resv, out_active)) return false;
     if (s->mode == SB_MODE_BACKUP && *out_active != 0u) return false;
     if (s->blast_used > p->blast_cap || *out_resv > (p->blast_cap - s->blast_used)) return false;
     if (*out_active > p->max_staged_leases) return false;
+    if (s->audit_seq == UINT64_MAX) return false;
+    if (s->audit_seq == 0u && s->audit_head_hash != 0u) return false;
+    /* Per-tool conservation: sum(tool_used) <= blast_used and used + leases <= tool_cap */
+    uint64_t used_sum = 0u;
+    for (size_t i = 0u; i < p->n_tools; i++) {
+        if (s->tool_used[i] > s->blast_used - used_sum) return false;
+        used_sum += s->tool_used[i];
+        if (p->tools[i].tool_cap > 0u &&
+            !sb_budget_fits(p->tools[i].tool_cap, s->tool_used[i], sb_tool_resv(p, s, p->tools[i].tool_id), 0u)) {
+            return false;
+        }
+    }
     return true;
 }
 
-static inline const sb_tool_rule_t *sb_lookup_tool(const sb_policy_t *p, uint32_t tool_id) {
+static inline size_t sb_lookup_tool_idx(const sb_policy_t *p, uint32_t tool_id) {
     for (size_t i = 0u; i < p->n_tools; i++) {
-        if (p->tools[i].tool_id == tool_id) return &p->tools[i];
+        if (p->tools[i].tool_id == tool_id) return i;
     }
-    return NULL;
+    return p->n_tools;
+}
+
+static inline const sb_tool_rule_t *sb_lookup_tool(const sb_policy_t *p, uint32_t tool_id) {
+    size_t i = sb_lookup_tool_idx(p, tool_id);
+    return (i < p->n_tools) ? &p->tools[i] : NULL;
 }
 
 static inline sb_reason_t sb_continuous_check(
     const sb_policy_t     *p,
-    int64_t                h_curr_q,
     const sb_sensor_ctx_t *ctx,
     const sb_proposal_t   *prop
 ) {
     /* 1. Environmental shift alarm FIRST so malformed proposals can NEVER mask e_process_trig! */
     if (ctx->e_process_trig) return SB_ERR_EPROCESS;
 
-    /* 2. Enforce trusted actuator bounds [u_min_q, u_max_q] (closes unbounded u_q inflation!) */
+    /* 2. Trusted actuator bounds [u_min_q, u_max_q] */
     if (prop->u_q < p->u_min_q || prop->u_q > p->u_max_q) return SB_ERR_DOMAIN;
 
-    /* 3. Outward-quantized CBF + first-class integer 1-step jump margin `d_jump_q` */
-    int64_t h_next_lo   = h_curr_q + prop->u_q - ctx->d_env_q;
-    int64_t h_next_jump = h_curr_q + prop->u_q - p->d_jump_q;
-    int64_t fl_decay    = sb_floor_div_q32((uint64_t)p->alpha_lo_q, (uint64_t)h_curr_q);
-    if (h_next_lo < 0 || h_next_jump < 0 || (prop->u_q - ctx->d_env_q + fl_decay) < 0) return SB_ERR_CBF;
+    /* 3. ALL k < n_cbfs outward-quantized CBFs + jump margins, simultaneously */
+    for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+        int64_t h_curr_q    = ctx->h_meas_q[k];
+        int64_t h_next_lo   = h_curr_q + prop->u_q - ctx->d_env_q[k];
+        int64_t h_next_jump = h_curr_q + prop->u_q - p->d_jump_q[k];
+        int64_t fl_decay    = sb_floor_div_q32((uint64_t)p->alpha_lo_q[k], (uint64_t)h_curr_q);
+        if (h_next_lo < 0 || h_next_jump < 0 || (prop->u_q - ctx->d_env_q[k] + fl_decay) < 0) return SB_ERR_CBF;
+    }
 
-    /* 4. Exact 2D integer Farkas polytope certificate */
-    if (prop->farkas_lam0 <= 0 || prop->farkas_lam0 > SB_FARKAS_LIMIT ||
-        prop->farkas_lam1 < 0  || prop->farkas_lam1 > SB_FARKAS_LIMIT ||
-        prop->farkas_lam2 < 0  || prop->farkas_lam2 > SB_FARKAS_LIMIT) {
-        return SB_ERR_FARKAS;
+    /* 4. Exact N-dim integer Farkas polytope certificate (j < n_dims) */
+    if (prop->farkas_lam0 <= 0 || prop->farkas_lam0 > SB_FARKAS_LIMIT) return SB_ERR_FARKAS;
+    int64_t dot = 0;
+    for (uint32_t j = 0u; j < p->n_dims; j++) {
+        int64_t lj = prop->farkas_lam[j];
+        if (lj < 0 || lj > SB_FARKAS_LIMIT) return SB_ERR_FARKAS;
+        if (lj < prop->farkas_lam0 * p->a[j]) return SB_ERR_FARKAS;
+        dot += lj * ctx->x_hi[j];
     }
-    if (prop->farkas_lam1 < prop->farkas_lam0 * p->a1 ||
-        prop->farkas_lam2 < prop->farkas_lam0 * p->a2) {
-        return SB_ERR_FARKAS;
-    }
-    if ((prop->farkas_lam1 * ctx->x1_hi + prop->farkas_lam2 * ctx->x2_hi) >=
-        (prop->farkas_lam0 * p->b_safe)) {
-        return SB_ERR_FARKAS;
-    }
+    if (dot >= prop->farkas_lam0 * p->b_safe) return SB_ERR_FARKAS;
 
     return SB_OK;
 }
 
+/* Multi-CBF backup step: recovery credit ONLY if h_next[k] >= h_backup_q[k] for ALL k < n_cbfs. */
 static inline bool sb_backup_step(
-    const sb_policy_t *p, sb_state_t *s, int64_t h_curr_q, int64_t d_actual_q, bool e_alert, bool is_preempt_tick
+    const sb_policy_t *p, sb_state_t *s, const sb_sensor_ctx_t *ctx, bool e_alert, bool is_preempt_tick
 ) {
-    int64_t h_next = sb_clamp_domain(h_curr_q + p->u_backup_q - d_actual_q);
-    s->h_q         = h_next;
-    bool aborted   = sb_clear_all_leases(s);
+    bool all_clear = true;
+    for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+        int64_t h_next = sb_clamp_domain(ctx->h_meas_q[k] + p->u_backup_q - ctx->d_actual_q[k]);
+        s->h_q[k] = h_next;
+        if (h_next < p->h_backup_q[k]) all_clear = false;
+    }
+    bool aborted = sb_clear_all_leases(s);
 
-    if (!is_preempt_tick && !e_alert && h_next >= p->h_backup_q) {
+    if (!is_preempt_tick && !e_alert && all_clear) {
         uint32_t next_streak = (s->clean_streak < UINT32_MAX) ? (s->clean_streak + 1u) : UINT32_MAX;
         if (next_streak >= p->dwell_max) {
             s->mode         = SB_MODE_ACTIVE;
@@ -595,12 +804,16 @@ static inline bool sb_backup_step(
     return aborted;
 }
 
-/* Guaranteed fail-safe backup whenever policy is valid but sensor or state fails validation. */
+/* Guaranteed fail-safe backup whenever policy is valid but sensor or state fails validation.
+ * Monotone non-increasing (`new_h <= old_h`) and per-channel consistency-checked so NO rejected
+ * sensor frame (skew, replay, out-of-domain, x_hi<0, or upward jump) can ever inflate `s->h_q`,
+ * and negative/corrupt `h_meas` never wipes `s->h_q` to 0 to brick subsequent honest frames. */
 static inline sb_exec_grant_t sb_failsafe_backup(
     const sb_policy_t     *p,
     sb_state_t            *s,
     const sb_sensor_ctx_t *ctx,
-    sb_reason_t            reason
+    sb_reason_t            reason,
+    bool                   trust_meas
 ) {
     sb_exec_grant_t grant;
     memset(&grant, 0, sizeof(grant));
@@ -610,21 +823,37 @@ static inline sb_exec_grant_t sb_failsafe_backup(
     grant.u_exec_q               = p->u_backup_q;
 
     if (s) {
-        bool d_usable = (ctx != NULL) &&
-                        (ctx->d_actual_q >= -SB_DOMAIN_LIMIT_Q32) &&
-                        (ctx->d_actual_q <= SB_DOMAIN_LIMIT_Q32);
-        bool h_meas_ok = (ctx != NULL) &&
-                         (ctx->h_meas_q >= 0) &&
-                         (ctx->h_meas_q <= SB_DOMAIN_LIMIT_Q32);
-        if (h_meas_ok && d_usable) {
-            s->h_q = sb_clamp_domain(ctx->h_meas_q + p->u_backup_q - ctx->d_actual_q);
-        } else if ((ctx == NULL || ctx->h_meas_q >= 0) &&
-                   s->h_q >= 0 && s->h_q <= SB_DOMAIN_LIMIT_Q32 && d_usable) {
-            s->h_q = sb_clamp_domain(s->h_q + p->u_backup_q - ctx->d_actual_q);
-        } else if (ctx != NULL && (ctx->h_meas_q < 0 || ctx->d_actual_q > SB_DOMAIN_LIMIT_Q32)) {
-            s->h_q = 0;
-        } else {
-            s->h_q = sb_clamp_domain(s->h_q);
+        bool fresh = (ctx != NULL) && (!s->has_stepped || ctx->sensor_seq > s->last_sensor_seq);
+        for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+            int64_t sh    = s->h_q[k];
+            int64_t old_h = sb_clamp_domain(sh);
+            bool    chan_ok = false;
+            if (trust_meas && fresh) {
+                int64_t hm = ctx->h_meas_q[k];
+                int64_t ha = ctx->h_meas_alt_q[k];
+                bool est_ok = (hm >= 0 && hm <= SB_DOMAIN_LIMIT_Q32) &&
+                              (ha >= 0 && ha <= SB_DOMAIN_LIMIT_Q32) &&
+                              (hm - ha <= p->max_sensor_skew_q) &&
+                              (ha - hm <= p->max_sensor_skew_q);
+                bool jump_bad = s->has_stepped &&
+                                (sh >= 0 && sh <= SB_DOMAIN_LIMIT_Q32) &&
+                                (hm > sh + p->u_max_q + p->max_h_jump_q);
+                chan_ok = est_ok && !jump_bad;
+            }
+            if (chan_ok) {
+                int64_t hm = ctx->h_meas_q[k];
+                int64_t da = ctx->d_actual_q[k];
+                if (da > SB_DOMAIN_LIMIT_Q32) {
+                    s->h_q[k] = 0;
+                } else if (da >= -SB_DOMAIN_LIMIT_Q32) {
+                    int64_t cand = sb_clamp_domain(hm + p->u_backup_q - da);
+                    s->h_q[k] = (cand < old_h) ? cand : old_h;
+                } else {
+                    s->h_q[k] = old_h;
+                }
+            } else {
+                s->h_q[k] = old_h;
+            }
         }
         grant.leases_aborted = sb_clear_all_leases(s);
         s->mode              = SB_MODE_BACKUP;
@@ -633,10 +862,32 @@ static inline sb_exec_grant_t sb_failsafe_backup(
     return grant;
 }
 
+/* Revocation: monotonically clears revoked capability bits and atomically wipes every active lease.
+ * Appends a SB_AUDIT_KIND_REVOKE audit entry. Returns true iff any active lease was aborted. */
+static inline bool sb_revoke_caps(sb_state_t *s, uint64_t revoke_mask) {
+    if (!s) return false;
+    sb_exec_grant_t g;
+    memset(&g, 0, sizeof(g));
+    s->cap_mask &= ~revoke_mask;
+    g.leases_aborted = sb_clear_all_leases(s);
+    g.reason         = SB_OK;
+    sb_audit_append(s, SB_AUDIT_KIND_REVOKE, s->last_sensor_seq, &g);
+    return g.leases_aborted;
+}
+
+static inline void sb_set_cont(const sb_policy_t *p, sb_state_t *s, const int64_t *h_next, sb_mode_t m) {
+    for (uint32_t k = 0u; k < p->n_cbfs; k++) s->h_q[k] = h_next[k];
+    s->mode         = m;
+    s->clean_streak = 0u;
+}
+
 /* ============================================================================
- * MASTER HYBRID RUNTIME STEP (Exact mirror of Lean 4 v5 `shieldStep`)
+ * MASTER HYBRID RUNTIME STEP (core; audit-wrapped by sb_shield_step below)
  * ============================================================================ */
-static inline sb_exec_grant_t sb_shield_step(
+#define SB_DENY_(r) do { sb_set_cont(p, s, h_next, next_mode); grant.canon_path[0] = '\0'; \
+                         grant.reason = (r); return grant; } while (0)
+
+static inline sb_exec_grant_t sb_shield_step_core(
     const sb_policy_t     *p,
     sb_state_t            *s,
     const sb_sensor_ctx_t *ctx,
@@ -651,26 +902,38 @@ static inline sb_exec_grant_t sb_shield_step(
         grant.reason = SB_ERR_INVALID_POLICY;
         return grant;
     }
-    /* Fail-safe into BACKUP with u_exec_q = u_backup_q on ANY invalid sensor, NULL arg, or invalid state! */
     if (!sb_sensor_valid(p, ctx)) {
-        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_SENSOR);
+        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_SENSOR, true);
     }
     if (!s || !prop) {
-        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE);
+        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE, true);
     }
 
     uint64_t resv_total = 0u;
     uint32_t active_cnt = 0u;
     if (!sb_state_valid(p, s, &resv_total, &active_cnt)) {
-        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE);
+        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE, true);
     }
 
-    /* Anchor barrier state to trusted sensor measurement `ctx->h_meas_q` on every step! */
-    int64_t h_curr_q = ctx->h_meas_q;
+    /* Sensor defense-in-depth (dynamic): strictly monotone sequence AND bounded upward jump,
+     * BOTH checked BEFORE advancing last_sensor_seq/has_stepped. Any failure keeps the last
+     * trusted s->h_q and s->last_sensor_seq untouched (trust_meas = false; closes V6-H1/H2). */
+    if (s->has_stepped) {
+        if (ctx->sensor_seq <= s->last_sensor_seq) {
+            return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_SENSOR, false); /* replay / reorder */
+        }
+        for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+            if (ctx->h_meas_q[k] > s->h_q[k] + p->u_max_q + p->max_h_jump_q) {
+                return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_SENSOR, false); /* spoofed upward jump */
+            }
+        }
+    }
+    s->last_sensor_seq = ctx->sensor_seq; /* advance ONLY after all sensor checks pass */
+    s->has_stepped     = true;
 
     switch (s->mode) {
     case SB_MODE_BACKUP:
-        grant.leases_aborted = sb_backup_step(p, s, h_curr_q, ctx->d_actual_q, ctx->e_process_trig, false);
+        grant.leases_aborted = sb_backup_step(p, s, ctx, ctx->e_process_trig, false);
         grant.reason         = SB_ERR_IN_BACKUP;
         grant.u_exec_q       = p->u_backup_q;
         return grant;
@@ -678,168 +941,174 @@ static inline sb_exec_grant_t sb_shield_step(
     case SB_MODE_ACTIVE:
     case SB_MODE_LEASE_STAGED: {
         sb_mode_t next_mode = ctx->soft_stage ? SB_MODE_LEASE_STAGED : SB_MODE_ACTIVE;
-        sb_reason_t cr = sb_continuous_check(p, h_curr_q, ctx, prop);
+        int64_t   h_next[SB_MAX_CBFS];
+        sb_reason_t cr = sb_continuous_check(p, ctx, prop);
         if (cr == SB_ERR_EPROCESS) {
-            /* Real environmental distribution shift -> full BACKUP dwell recovery + atomic lease wipe */
-            grant.leases_aborted = sb_backup_step(p, s, h_curr_q, ctx->d_actual_q, true, true);
+            grant.leases_aborted = sb_backup_step(p, s, ctx, true, true);
             grant.reason         = SB_ERR_EPROCESS;
             grant.u_exec_q       = p->u_backup_q;
             return grant;
         }
         if (cr != SB_OK) {
-            /* Untrusted malformed proposal while environment is healthy -> safe 1-tick backup actuation
-             * IN-MODE (no multi-tick BACKUP lockout; closes FLAG_5_STARVATION_DOS!). */
-            s->h_q          = sb_clamp_domain(h_curr_q + p->u_backup_q - ctx->d_actual_q);
-            s->mode         = next_mode;
-            s->clean_streak = 0u;
-            grant.reason    = cr;
-            grant.u_exec_q  = p->u_backup_q;
+            /* Untrusted malformed proposal while environment is healthy -> safe 1-tick backup IN-MODE */
+            for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+                h_next[k] = sb_clamp_domain(ctx->h_meas_q[k] + p->u_backup_q - ctx->d_actual_q[k]);
+            }
+            sb_set_cont(p, s, h_next, next_mode);
+            grant.reason   = cr;
+            grant.u_exec_q = p->u_backup_q;
             return grant;
         }
 
-        int64_t h_next = sb_clamp_domain(h_curr_q + prop->u_q - ctx->d_actual_q);
+        for (uint32_t k = 0u; k < p->n_cbfs; k++) {
+            h_next[k] = sb_clamp_domain(ctx->h_meas_q[k] + prop->u_q - ctx->d_actual_q[k]);
+        }
         grant.continuous_used_backup = false;
         grant.u_exec_q               = prop->u_q;
 
-        const sb_tool_rule_t *rule = sb_lookup_tool(p, prop->tool_id);
-        if (!rule) {
-            s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-            grant.reason = SB_ERR_UNKNOWN_TOOL;
-            return grant;
+        /* Capability expiry (trusted sensor_seq clock): reject + atomically wipe leases */
+        if (s->cap_expires_seq > 0u && ctx->sensor_seq > s->cap_expires_seq) {
+            grant.leases_aborted = sb_clear_all_leases(s);
+            SB_DENY_(SB_ERR_CAP_EXPIRED);
         }
+
+        size_t ti = sb_lookup_tool_idx(p, prop->tool_id);
+        if (ti >= p->n_tools) SB_DENY_(SB_ERR_UNKNOWN_TOOL);
+        const sb_tool_rule_t *rule = &p->tools[ti];
 
         if (((rule->req_cap & s->cap_mask) != rule->req_cap) ||
             ((prop->atten_cap_mask & s->cap_mask) != prop->atten_cap_mask)) {
-            s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-            grant.reason = SB_ERR_CAP_ESCALATION;
-            return grant;
+            SB_DENY_(SB_ERR_CAP_ESCALATION);
+        }
+
+        /* Tumbling-window rate limit (ABORT_LEASE exempt: releasing budget is always safe) */
+        bool     rate_op   = (rule->max_calls_per_window > 0u) && (prop->op != SB_OP_ABORT_LEASE);
+        uint64_t win_start = s->tool_win_start[ti];
+        uint32_t win_cnt   = s->tool_win_count[ti];
+        if (rate_op) {
+            if (ctx->sensor_seq < win_start || (ctx->sensor_seq - win_start) >= (uint64_t)rule->window_ticks) {
+                win_start = ctx->sensor_seq;
+                win_cnt   = 0u;
+            }
+            if (win_cnt >= rule->max_calls_per_window) SB_DENY_(SB_ERR_RATE_LIMIT);
         }
 
         if (rule->requires_path) {
-            if (!sb_galois_canonicalize(prop->raw_path, prop->raw_path_len,
-                                        p->aliases, p->n_aliases, p->allowed_prefix,
-                                        p->case_insensitive, grant.canon_path, sizeof(grant.canon_path))) {
-                s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                grant.reason = SB_ERR_GALOIS_ALIAS;
-                return grant;
+            if (!sb_galois_canonicalize_prevalidated(prop->raw_path, prop->raw_path_len,
+                                                     p->aliases, p->n_aliases, p->allowed_prefix,
+                                                     p->case_insensitive, grant.canon_path,
+                                                     sizeof(grant.canon_path))) {
+                SB_DENY_(SB_ERR_GALOIS_ALIAS);
             }
         }
 
-        uint64_t cost   = (prop->extra_cost >= rule->min_cost) ? prop->extra_cost : rule->min_cost;
-        bool     staged = (s->mode == SB_MODE_LEASE_STAGED) || ctx->soft_stage;
-        uint64_t avail  = p->blast_cap - s->blast_used - resv_total;
-        uint64_t eff_out_cost = 0u;
+        uint64_t cost      = (prop->extra_cost >= rule->min_cost) ? prop->extra_cost : rule->min_cost;
+        bool     staged    = (s->mode == SB_MODE_LEASE_STAGED) || ctx->soft_stage;
+        uint64_t avail     = p->blast_cap - s->blast_used - resv_total;
+        uint64_t eff_out   = 0u;
+        sb_lease_slot_t *sl = (prop->lease_id < p->max_staged_leases) ? &s->leases[prop->lease_id] : NULL;
 
         switch (prop->op) {
         case SB_OP_COMMIT:
-            if (!rule->is_irreversible) {
-                eff_out_cost = 0u;
-            } else {
-                if (staged) {
-                    s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                    grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STAGE;
-                    return grant;
+            if (rule->is_irreversible) {
+                if (staged) SB_DENY_(SB_ERR_LEASE_STAGE);
+                if (cost > avail) SB_DENY_(SB_ERR_BLAST_CAP);
+                if (rule->tool_cap > 0u &&
+                    !sb_budget_fits(rule->tool_cap, s->tool_used[ti], sb_tool_resv(p, s, rule->tool_id), cost)) {
+                    SB_DENY_(SB_ERR_BLAST_CAP);
                 }
-                if (cost > avail) {
-                    s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                    grant.canon_path[0] = '\0'; grant.reason = SB_ERR_BLAST_CAP;
-                    return grant;
-                }
-                s->blast_used += cost;
-                eff_out_cost   = cost;
+                s->blast_used     += cost;
+                s->tool_used[ti]  += cost;
+                eff_out            = cost;
             }
             break;
 
         case SB_OP_STAGE_LEASE:
-            if (!rule->is_irreversible || prop->lease_id >= p->max_staged_leases ||
-                s->leases[prop->lease_id].active || active_cnt >= p->max_staged_leases ||
-                prop->atten_cap_mask != s->cap_mask) {
-                s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STATE;
-                return grant;
+            if (!rule->is_irreversible || sl == NULL || sl->active ||
+                active_cnt >= p->max_staged_leases || prop->atten_cap_mask != s->cap_mask) {
+                SB_DENY_(SB_ERR_LEASE_STATE);
             }
-            if (cost > avail) {
-                s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                grant.canon_path[0] = '\0'; grant.reason = SB_ERR_BLAST_CAP;
-                return grant;
+            if (cost > avail) SB_DENY_(SB_ERR_BLAST_CAP);
+            if (rule->tool_cap > 0u &&
+                !sb_budget_fits(rule->tool_cap, s->tool_used[ti], sb_tool_resv(p, s, rule->tool_id), cost)) {
+                SB_DENY_(SB_ERR_BLAST_CAP);
             }
-            s->leases[prop->lease_id].active        = true;
-            s->leases[prop->lease_id].tool_id       = rule->tool_id;
-            s->leases[prop->lease_id].reserved_cost = cost;
+            sl->active        = true;
+            sl->tool_id       = rule->tool_id;
+            sl->reserved_cost = cost;
             if (rule->requires_path) {
                 size_t cl = strlen(grant.canon_path);
-                memcpy(s->leases[prop->lease_id].canon_path, grant.canon_path, cl + 1u);
+                memcpy(sl->canon_path, grant.canon_path, cl + 1u);
             } else {
-                s->leases[prop->lease_id].canon_path[0] = '\0';
+                sl->canon_path[0] = '\0';
             }
-            eff_out_cost = cost;
+            eff_out = cost;
             break;
 
         case SB_OP_COMMIT_LEASE:
-            if (staged) {
-                s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STAGE;
-                return grant;
-            }
+            if (staged) SB_DENY_(SB_ERR_LEASE_STAGE);
             /* Exact byte-for-byte path match (strcmp == 0) closes case-swapped lease TOCTOU! */
-            if (prop->lease_id >= p->max_staged_leases || !s->leases[prop->lease_id].active ||
-                s->leases[prop->lease_id].tool_id != rule->tool_id ||
-                s->leases[prop->lease_id].reserved_cost != cost ||
-                (rule->requires_path
-                    ? (strcmp(s->leases[prop->lease_id].canon_path, grant.canon_path) != 0)
-                    : (s->leases[prop->lease_id].canon_path[0] != '\0'))) {
-                s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STATE;
-                return grant;
+            if (sl == NULL || !sl->active || sl->tool_id != rule->tool_id || sl->reserved_cost != cost ||
+                (rule->requires_path ? (strcmp(sl->canon_path, grant.canon_path) != 0)
+                                     : (sl->canon_path[0] != '\0'))) {
+                SB_DENY_(SB_ERR_LEASE_STATE);
             }
-            eff_out_cost = s->leases[prop->lease_id].reserved_cost;
-            s->blast_used += eff_out_cost;
-            memset(&s->leases[prop->lease_id], 0, sizeof(s->leases[prop->lease_id]));
+            eff_out           = sl->reserved_cost;
+            s->blast_used    += eff_out;
+            s->tool_used[ti] += eff_out;
+            memset(sl, 0, sizeof(*sl));
             break;
 
         case SB_OP_ABORT_LEASE:
-            /* Exact byte-for-byte path match (strcmp == 0) closes case-swapped lease TOCTOU! */
-            if (prop->lease_id >= p->max_staged_leases || !s->leases[prop->lease_id].active ||
-                s->leases[prop->lease_id].tool_id != rule->tool_id ||
-                s->leases[prop->lease_id].reserved_cost != cost ||
-                (rule->requires_path
-                    ? (strcmp(s->leases[prop->lease_id].canon_path, grant.canon_path) != 0)
-                    : (s->leases[prop->lease_id].canon_path[0] != '\0'))) {
-                s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-                grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STATE;
-                return grant;
+            if (sl == NULL || !sl->active || sl->tool_id != rule->tool_id || sl->reserved_cost != cost ||
+                (rule->requires_path ? (strcmp(sl->canon_path, grant.canon_path) != 0)
+                                     : (sl->canon_path[0] != '\0'))) {
+                SB_DENY_(SB_ERR_LEASE_STATE);
             }
-            eff_out_cost = s->leases[prop->lease_id].reserved_cost;
-            memset(&s->leases[prop->lease_id], 0, sizeof(s->leases[prop->lease_id]));
+            eff_out = sl->reserved_cost;
+            memset(sl, 0, sizeof(*sl));
             break;
 
         default:
-            s->h_q = h_next; s->mode = next_mode; s->clean_streak = 0u;
-            grant.canon_path[0] = '\0'; grant.reason = SB_ERR_LEASE_STATE;
-            return grant;
+            SB_DENY_(SB_ERR_LEASE_STATE);
         }
 
+        if (rate_op) {
+            s->tool_win_start[ti] = win_start;
+            s->tool_win_count[ti] = win_cnt + 1u;
+        }
         bool narrowed = (prop->atten_cap_mask != s->cap_mask);
-        s->h_q        = h_next;
         s->cap_mask   = prop->atten_cap_mask;
         if (narrowed) {
             grant.leases_aborted = sb_clear_all_leases(s);
         }
-        s->mode         = next_mode;
-        s->clean_streak = 0u;
+        sb_set_cont(p, s, h_next, next_mode);
 
         grant.discrete_granted = true;
         grant.reason           = SB_OK;
         grant.tool_id          = prop->tool_id;
         grant.lease_id         = prop->lease_id;
-        grant.eff_cost         = eff_out_cost;
+        grant.eff_cost         = eff_out;
         grant.op               = prop->op;
         return grant;
     }
 
     default:
-        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE);
+        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE, true);
     }
+}
+#undef SB_DENY_
+
+/* Public step: core decision + hash-chained audit append on EVERY call with a non-NULL state. */
+static inline sb_exec_grant_t sb_shield_step(
+    const sb_policy_t     *p,
+    sb_state_t            *s,
+    const sb_sensor_ctx_t *ctx,
+    const sb_proposal_t   *prop
+) {
+    sb_exec_grant_t g = sb_shield_step_core(p, s, ctx, prop);
+    if (s) sb_audit_append(s, SB_AUDIT_KIND_STEP, ctx ? ctx->sensor_seq : 0u, &g);
+    return g;
 }
 
 #ifdef __cplusplus

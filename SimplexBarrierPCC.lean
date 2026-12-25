@@ -1,28 +1,32 @@
 /-
-  SimplexBarrier-PCC v5 — Machine-Checked Hybrid AI Agent Safety Micro-Kernel (Lean 4)
+  SimplexBarrier-PCC v6 — Machine-Checked Hybrid AI Agent Safety Micro-Kernel (Lean 4)
   ====================================================================================
-  Hardened formal specification closing ALL v3, v4, Claude CTF & Carbon Hostile Audit findings:
-    1. Actuator Limits (`uMinQ`, `uMaxQ`), First-Class 1-Step Jump Margin (`dJumpQ`), &
-       Sensor-Anchored Barrier State (`ctx.hMeasQ`):
-       - `Policy.Valid` requires `0 ≤ dJumpQ ≤ dMaxQ` and `-DOMAIN_LIMIT ≤ uMinQ ≤ uBackupQ ≤ uMaxQ ≤ DOMAIN_LIMIT`.
-       - `continuousCheck` checks `!ctx.eProcessTrig` FIRST, then enforces `uMinQ ≤ uQ ≤ uMaxQ`,
-         CBF + `hMeasQ + uQ - dJumpQ ≥ 0`, and 2D Farkas over sensor-measured `ctx.hMeasQ`.
-    2. Non-Starvation Anti-DoS Separation (Theorem 18 — Closes `FLAG_5_STARVATION_DOS`):
-       - Environmental shift alarms (`ctx.eProcessTrig = true`) always enter full multi-tick
-         `.backup` recovery + atomic lease wipe.
-       - Untrusted malformed proposals when `!ctx.eProcessTrig` execute safe 1-tick backup
-         actuation (`uBackupQ`) IN-MODE without latching `.backup` lockout or starving
-         subsequent healthy benign traffic.
-    3. Fail-Safe Backup on Out-of-Envelope Sensor OR Invalid State (Theorem 17):
-       - `failsafeBackup` anchors to `ctx.hMeasQ` across all `dActualQ ∈ [-DOMAIN_LIMIT, DOMAIN_LIMIT]`
-         and zeroes `hQ` if `hMeasQ < 0 ∨ dActualQ > DOMAIN_LIMIT`.
-       - `State.Safe` and `stateOk` enforce `cleanStreak < dwellMax` and `mode = .backup → countActive leases = 0`.
-    4. Exact Byte-for-Byte Lease-Slot Binding (Theorem 8 — Closes `FLAG_1_LEDGER_DRAIN`):
-       - `LeaseSlot` stores `(active, toolId, reservedCost, canonPath)` and requires exact equality
-         on `(toolId, canonPath, effCost)` for both `commitLease` and `abortLease`.
+  Hardened formal specification closing ALL v3, v4, v5, Claude CTF & Carbon Hostile Audit findings:
+    1. String-Level Galois Canonicalizer & Fixed-Point Confluence (Theorem 19 — Item #1):
+       - Exact char/string-level formalization of `hexVal`, `asciiFold`, `decodeOnce`, `decodeIter`
+         (max 4 passes, rejecting still-changing, `%`, `< 0x20`, `>= 0x7F`), `isCanonicalConfigPath`
+         (rejecting `/safe//`, `.`, `..`, `\`, `%`), `aliasesValid`, `buildCanonFromRaw`,
+         `resolveAliases` (longest-prefix-first, max 8 hops), and `galoisCanonicalize` (with
+         canonical `prefNorm` prefix overwrite).
+       - Proves `galoisCanonicalize_sound`: every accepted `out` starts literally with
+         `prefNorm ++ "/"`, decomposes into segments satisfying `validCanonPath prefSegs outSegs`,
+         and contains zero unexpanded alias prefixes (fixed-point confluence).
+    2. Sensor Defense-in-Depth Fail-Safe (Theorem 20 — Item #2B):
+       - Dual-estimator agreement (`|hMeasQ - hMeasAltQ| ≤ maxSensorSkewQ`, `hMeasAltQ ∈ [0, 2^60]`),
+         monotonic sensor sequence anti-replay (`hasStepped → sensorSeq > lastSensorSeq`), and
+         physical upward-jump sanity (`hasStepped → hMeasQ ≤ hQ + uMaxQ + maxHJumpQ`).
+       - Any violation unconditionally fails safe into `.backup` (`uBackupQ`, leases wiped,
+         `cleanStreak = 0`, `lastSensorSeq` never regresses).
+    3. General N-Dim Polytope Farkas & Multi-CBF Composition (Theorems 21 & 22 — Item #3):
+       - `farkas_nd_polytope_sound` over arbitrary dimension `N` (`dotList a x < b`).
+       - `multi_cbf_composition_sound` over arbitrary `M` coupled barriers simultaneously proving
+         non-negativity, 1-step jump safety, and discrete CBF contraction in both Q32.32 and real plant.
+    4. Actuator Limits (`uMinQ`, `uMaxQ`), First-Class 1-Step Jump Margin (`dJumpQ`),
+       Non-Starvation Anti-DoS (Theorem 18), Fail-Safe Backup (Theorem 17), and Exact
+       Byte-for-Byte Lease-Slot Binding (Theorem 8).
     5. Honest Verification Boundary:
-       - `validCanonPath` models segment-list containment; C99 percent-decoding and alias-table
-         resolution are verified via C99 unit tests, Clang libFuzzer, and 10k differential testing.
+       - String-level canonicalization, N-dim Farkas, multi-CBF, sensor defense-in-depth, and the
+         full hybrid state machine are machine-checked in Pure-Init Lean 4.37.1 (22/22 theorems).
        - Theorem 16 proves the algebraic weight-conservation identity `(M + w) + (R - w) = M + R`.
 
   Verified with ZERO `sorry`, ZERO `native_decide`, ZERO custom axioms (Pure-Init Lean 4.37.1).
@@ -36,8 +40,8 @@ def SCALE : Int := 4294967296
 /-- Operating domain limit in Q32.32: 2^60 (~2.68e8 real units). -/
 def DOMAIN_LIMIT : Int := 1152921504606846976
 
-/-- Exact 2D Farkas integer operand bound: 2^30 (guarantees products ≤ 2^61 < INT64_MAX). -/
-def FARKAS_LIMIT : Int := 1073741824
+/-- Exact N-dim Farkas integer operand bound: 2^27 (guarantees 8 * (2^27)^2 = 2^57 << INT64_MAX). -/
+def FARKAS_LIMIT : Int := 134217728
 
 theorem scale_pos : SCALE > 0 := by decide
 theorem domain_pos : DOMAIN_LIMIT > 0 := by decide
@@ -257,6 +261,683 @@ theorem validCanonPath_sound (prefixSegs pathSegs : List String)
   exact ⟨hneDotDot, hneDot, hneEmptyStr, hchars⟩
 
 /- ============================================================================
+ * STRING-LEVEL GALOIS CANONICALIZER (Exact Mirror of C99 `sb_galois_canonicalize`)
+ * ============================================================================ -/
+
+def MAX_PATH : Nat := 256
+def MAX_DECODE_PASS : Nat := 4
+def MAX_ALIAS_HOPS : Nat := 8
+
+def hexVal (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+def asciiFold (ci : Bool) (c : Char) : Char :=
+  if ci && 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+def asciiFoldStr (ci : Bool) (s : String) : String :=
+  if ci then String.ofList (s.toList.map (asciiFold true)) else s
+
+def decodeOnceAux : List Char → List Char → Bool → Option (List Char × Bool)
+  | [], acc, changed => some (acc.reverse, changed)
+  | c :: rest, acc, changed =>
+    if c.toNat < 0x20 || c.toNat >= 0x7F then none
+    else if c == '%' then
+      match rest with
+      | c1 :: c2 :: rest' =>
+        match hexVal c1, hexVal c2 with
+        | some hi, some lo =>
+          let dec := hi * 16 + lo
+          if dec < 0x20 || dec >= 0x7F then none
+          else decodeOnceAux rest' (Char.ofNat dec :: acc) true
+        | _, _ => none
+      | _ => none
+    else
+      decodeOnceAux rest (c :: acc) changed
+
+def decodeOnce (s : String) : Option (String × Bool) :=
+  match decodeOnceAux s.toList [] false with
+  | none => none
+  | some (cs, changed) =>
+    if cs.length >= MAX_PATH then none
+    else some (String.ofList cs, changed)
+
+def decodeIter : Nat → String → Option String
+  | 0, _ => none
+  | k + 1, cur =>
+    match decodeOnce cur with
+    | none => none
+    | some (next, changed) =>
+      if !changed then
+        if next.toList.contains '%' then none else some next
+      else
+        decodeIter k next
+
+def splitSlashAux : List Char → List Char → List String → List String
+  | [], cur, acc => (String.ofList cur.reverse :: acc).reverse
+  | '/' :: rest, cur, acc => splitSlashAux rest [] (String.ofList cur.reverse :: acc)
+  | c :: rest, cur, acc => splitSlashAux rest (c :: cur) acc
+
+def splitSlash (cs : List Char) : List String :=
+  splitSlashAux cs [] []
+
+def isCanonicalConfigPath (p : String) (allowTrailingSlash : Bool) : Bool :=
+  let cs := p.toList
+  if cs.length < 2 || cs.length >= MAX_PATH then false
+  else
+    match cs with
+    | '/' :: rest =>
+      let lastIsSlash := cs.getLast? == some '/'
+      if !allowTrailingSlash && lastIsSlash then false
+      else
+        let bodyRest := if allowTrailingSlash && lastIsSlash then rest.dropLast else rest
+        if bodyRest.isEmpty || bodyRest.getLast? == some '/' then false
+        else (splitSlash bodyRest).all validSegment
+    | _ => false
+
+def aliasesValidAux (ci : Bool) (seen : List String) : List (String × String) → Bool
+  | [] => true
+  | (ak, atgt) :: rest =>
+    if !isCanonicalConfigPath ak false || !isCanonicalConfigPath atgt false then false
+    else
+      let folded := asciiFoldStr ci ak
+      if seen.contains folded then false
+      else aliasesValidAux ci (folded :: seen) rest
+
+def aliasesValid (aliases : List (String × String)) (ci : Bool) : Bool :=
+  aliasesValidAux ci [] aliases
+
+def parseRawSegsAux : List Char → List Char → List String → Option (List String)
+  | [], cur, acc =>
+    if cur.isEmpty then some acc.reverse
+    else
+      let seg := String.ofList cur.reverse
+      if seg == "." then some acc.reverse
+      else if validSegment seg then some (seg :: acc).reverse
+      else none
+  | c :: rest, cur, acc =>
+    if c == '\\' then none
+    else if c == '/' then
+      if cur.isEmpty then parseRawSegsAux rest [] acc
+      else
+        let seg := String.ofList cur.reverse
+        if seg == "." then parseRawSegsAux rest [] acc
+        else if validSegment seg then parseRawSegsAux rest [] (seg :: acc)
+        else none
+    else
+      parseRawSegsAux rest (c :: cur) acc
+
+def buildCanonSegs (s : String) : Option (List String) :=
+  match s.toList with
+  | c :: rest =>
+    if c == '/' then
+      match parseRawSegsAux rest [] [] with
+      | none => none
+      | some segs => if segs.isEmpty then none else some segs
+    else none
+  | [] => none
+
+def joinSegs : List String → String
+  | [] => ""
+  | s :: rest => "/" ++ s ++ joinSegs rest
+
+def buildCanonFromRaw (s : String) : Option String :=
+  match buildCanonSegs s with
+  | none => none
+  | some segs =>
+    let res := joinSegs segs
+    if res.toList.length >= MAX_PATH then none
+    else some res
+
+def slashBoundaryOk : List Char → Bool
+  | [] => true
+  | c :: _ => c == '/'
+
+def aliasMatches (ci : Bool) (cur ak : String) : Bool :=
+  let cList := cur.toList
+  let aList := ak.toList
+  let clen := cList.length
+  let alen := aList.length
+  if alen == 0 || clen < alen then false
+  else
+    let prefEq := (cList.take alen).map (asciiFold ci) == aList.map (asciiFold ci)
+    prefEq && slashBoundaryOk (cList.drop alen)
+
+def findBestAliasAux (ci : Bool) (cur : String) (best : Option (String × String)) :
+    List (String × String) → Option (String × String)
+  | [] => best
+  | (ak, atgt) :: rest =>
+    let best' :=
+      if aliasMatches ci cur ak then
+        match best with
+        | none => some (ak, atgt)
+        | some (bk, _) =>
+          if ak.toList.length > bk.toList.length then some (ak, atgt) else best
+      else best
+    findBestAliasAux ci cur best' rest
+
+def findBestAlias (ci : Bool) (cur : String) (aliases : List (String × String)) :
+    Option (String × String) :=
+  findBestAliasAux ci cur none aliases
+
+def resolveAliasesAux (ci : Bool) (aliases : List (String × String)) : Nat → String → Option String
+  | 0, cur =>
+    match findBestAlias ci cur aliases with
+    | none => some cur
+    | some _ => none
+  | hops + 1, cur =>
+    match findBestAlias ci cur aliases with
+    | none => some cur
+    | some (ak, atgt) =>
+      let suffix := String.ofList (cur.toList.drop ak.toList.length)
+      let replaced := atgt ++ suffix
+      if replaced.toList.length >= MAX_PATH then none
+      else
+        match buildCanonFromRaw replaced with
+        | none => none
+        | some next => resolveAliasesAux ci aliases hops next
+
+def resolveAliases (ci : Bool) (aliases : List (String × String)) (cur : String) : Option String :=
+  resolveAliasesAux ci aliases MAX_ALIAS_HOPS cur
+
+def galoisCanonicalize (raw : String) (aliases : List (String × String))
+    (allowedPrefix : String) (ci : Bool) : Option String :=
+  let rawChars := raw.toList
+  if rawChars.isEmpty || rawChars.length >= MAX_PATH || rawChars.contains '\x00' then none
+  else if !isCanonicalConfigPath allowedPrefix true then none
+  else if !aliasesValid aliases ci then none
+  else
+    match decodeIter MAX_DECODE_PASS raw with
+    | none => none
+    | some decoded =>
+      match buildCanonFromRaw decoded with
+      | none => none
+      | some canon0 =>
+        match resolveAliases ci aliases canon0 with
+        | none => none
+        | some resolved =>
+          match buildCanonSegs allowedPrefix with
+          | none => none
+          | some prefSegs =>
+            let prefNorm := joinSegs prefSegs
+            let prefChars := prefNorm.toList
+            let plen := prefChars.length
+            if plen >= MAX_PATH then none
+            else
+              let resChars := resolved.toList
+              if resChars.length <= plen then none
+              else if (resChars.take plen).map (asciiFold ci) != prefChars.map (asciiFold ci) then none
+              else
+                match resChars.drop plen with
+                | ch :: tailChars =>
+                  if ch == '/' then some (prefNorm ++ String.ofList ('/' :: tailChars))
+                  else none
+                | [] => none
+
+-- Supporting lemmas for Theorem 19 (`galoisCanonicalize_sound`)
+
+theorem isSafeSegChar_no_special (c : Char) (h : isSafeSegChar c = true) :
+    c ≠ '/' ∧ c ≠ '%' ∧ c ≠ '\\' ∧ c ≠ '\x00' := by
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> (intro heq; subst heq; revert h; decide)
+
+theorem asciiFold_eq_slash_iff (ci : Bool) (c : Char) :
+    asciiFold ci c = '/' ↔ c = '/' := by
+  unfold asciiFold
+  split
+  · rename_i hcond
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+    have hc1 : 65 ≤ c.toNat := hcond.1.2
+    have hc2 : c.toNat ≤ 90 := hcond.2
+    have hlt : c.toNat + 32 < 0xd800 := by omega
+    have hvalid : (c.toNat + 32).isValidChar := Or.inl hlt
+    have h1 : Char.ofNat (c.toNat + 32) ≠ '/' := by
+      intro heq
+      have hval := congrArg Char.toNat heq
+      have hof : (Char.ofNat (c.toNat + 32)).toNat = c.toNat + 32 := by
+        simp [Char.ofNat, hvalid]
+        rfl
+      have hsl : '/'.toNat = 47 := by decide
+      omega
+    have h2 : c ≠ '/' := by
+      intro heq; subst heq; revert hc1; decide
+    exact ⟨fun h => False.elim (h1 h), fun h => False.elim (h2 h)⟩
+  · exact Iff.rfl
+
+theorem string_eq_of_toList_eq {s1 s2 : String} (h : s1.toList = s2.toList) : s1 = s2 := by
+  have h1 := String.ofList_toList (s := s1)
+  have h2 := String.ofList_toList (s := s2)
+  rw [← h1, ← h2, h]
+
+theorem string_append_assoc (a b c : String) : (a ++ b) ++ c = a ++ (b ++ c) := by
+  apply string_eq_of_toList_eq
+  simp [String.toList_append, List.append_assoc]
+
+theorem joinSegs_append (a b : List String) : joinSegs (a ++ b) = joinSegs a ++ joinSegs b := by
+  induction a with
+  | nil =>
+    apply string_eq_of_toList_eq
+    simp [joinSegs]
+  | cons s rest ih =>
+    simp only [List.cons_append, joinSegs, ih, string_append_assoc]
+
+theorem joinSegs_toList_cons (s : String) (rest : List String) :
+    (joinSegs (s :: rest)).toList = '/' :: (s.toList ++ (joinSegs rest).toList) := by
+  simp [joinSegs, String.toList_append]
+
+theorem joinSegs_chars_safe (segs : List String) (hValid : ∀ s ∈ segs, validSegment s = true) :
+    ∀ c ∈ (joinSegs segs).toList, c ≠ '%' ∧ c ≠ '\\' ∧ c ≠ '\x00' ∧ (c = '/' ∨ isSafeSegChar c = true) := by
+  induction segs with
+  | nil =>
+    intro c hc
+    simp [joinSegs] at hc
+  | cons s rest ih =>
+    intro c hc
+    rw [joinSegs_toList_cons] at hc
+    rcases List.mem_cons.mp hc with rfl | hmem
+    · refine ⟨by decide, by decide, by decide, Or.inl rfl⟩
+    · rcases List.mem_append.mp hmem with hsMem | hrestMem
+      · have hs := hValid s (List.mem_cons_self ..)
+        unfold validSegment at hs
+        simp only [Bool.and_eq_true, List.all_eq_true] at hs
+        have hsafe := hs.2 c hsMem
+        have hns := isSafeSegChar_no_special c hsafe
+        exact ⟨hns.2.1, hns.2.2.1, hns.2.2.2, Or.inr hsafe⟩
+      · exact ih (fun x hx => hValid x (List.mem_cons_of_mem s hx)) c hrestMem
+
+theorem parseRawSegsAux_valid (cs cur : List Char) (acc segs : List String)
+    (hAcc : ∀ s ∈ acc, validSegment s = true)
+    (hOk : parseRawSegsAux cs cur acc = some segs) :
+    ∀ s ∈ segs, validSegment s = true := by
+  induction cs generalizing cur acc with
+  | nil =>
+    unfold parseRawSegsAux at hOk
+    split at hOk
+    · cases hOk
+      intro s hs
+      exact hAcc s (List.mem_reverse.mp hs)
+    · dsimp only at hOk
+      split at hOk
+      · cases hOk
+        intro s hs
+        exact hAcc s (List.mem_reverse.mp hs)
+      · split at hOk
+        · rename_i hv
+          cases hOk
+          intro s hs
+          rcases List.mem_cons.mp (List.mem_reverse.mp hs) with rfl | hmem
+          · exact hv
+          · exact hAcc s hmem
+        · cases hOk
+  | cons c rest ih =>
+    unfold parseRawSegsAux at hOk
+    split at hOk
+    · cases hOk
+    · split at hOk
+      · split at hOk
+        · exact ih [] acc hAcc hOk
+        · dsimp only at hOk
+          split at hOk
+          · exact ih [] acc hAcc hOk
+          · split at hOk
+            · rename_i hv
+              exact ih [] (String.ofList cur.reverse :: acc)
+                (fun s hs => by
+                  rcases List.mem_cons.mp hs with rfl | hmem
+                  · exact hv
+                  · exact hAcc s hmem) hOk
+            · cases hOk
+      · exact ih (c :: cur) acc hAcc hOk
+
+theorem buildCanonSegs_sound (s : String) (segs : List String)
+    (hOk : buildCanonSegs s = some segs) :
+    segs ≠ [] ∧ ∀ seg ∈ segs, validSegment seg = true := by
+  unfold buildCanonSegs at hOk
+  cases hcs : s.toList with
+  | nil => simp [hcs] at hOk
+  | cons c rest =>
+    rw [hcs] at hOk
+    dsimp only at hOk
+    split at hOk
+    · cases hparse : parseRawSegsAux rest [] [] with
+      | none => rw [hparse] at hOk; cases hOk
+      | some rawSegs =>
+        rw [hparse] at hOk
+        dsimp only at hOk
+        split at hOk
+        · cases hOk
+        · rename_i hne
+          cases hOk
+          have hne' : segs ≠ [] := by
+            intro h; subst h; simp at hne
+          exact ⟨hne', parseRawSegsAux_valid rest [] [] segs (by simp) hparse⟩
+    · cases hOk
+
+theorem buildCanonFromRaw_sound (s out : String)
+    (hOk : buildCanonFromRaw s = some out) :
+    ∃ segs : List String, segs ≠ [] ∧ (∀ seg ∈ segs, validSegment seg = true) ∧
+      out = joinSegs segs ∧ out.toList.length < MAX_PATH := by
+  unfold buildCanonFromRaw at hOk
+  cases hb : buildCanonSegs s with
+  | none => rw [hb] at hOk; cases hOk
+  | some segs =>
+    rw [hb] at hOk
+    dsimp only at hOk
+    split at hOk
+    · cases hOk
+    · rename_i hlen
+      cases hOk
+      have hsec := buildCanonSegs_sound s segs hb
+      exact ⟨segs, hsec.1, hsec.2, rfl, by omega⟩
+
+theorem list_append_eq_append_of_no_mem
+    {α : Type} {a b p t : List α} {x : α}
+    (hNo : x ∉ a)
+    (hEq : a ++ b = p ++ x :: t) :
+    ∃ r : List α, p = a ++ r ∧ b = r ++ x :: t := by
+  induction a generalizing p with
+  | nil =>
+    exact ⟨p, rfl, by simpa using hEq⟩
+  | cons hd tl ih =>
+    cases p with
+    | nil =>
+      simp only [List.cons_append, List.nil_append, List.cons.injEq] at hEq
+      exact False.elim (hNo (by rw [hEq.1]; exact List.mem_cons_self ..))
+    | cons ph pt =>
+      simp only [List.cons_append, List.cons.injEq] at hEq
+      have hNoTl : x ∉ tl := fun hm => hNo (List.mem_cons_of_mem hd hm)
+      rcases ih hNoTl hEq.2 with ⟨r, hpt, hb⟩
+      exact ⟨r, by rw [hEq.1, hpt]; rfl, hb⟩
+
+theorem joinSegs_split_at_slash (segs : List String) (p t : List Char)
+    (hValid : ∀ s ∈ segs, validSegment s = true)
+    (hpNe : p ≠ [])
+    (hEq : (joinSegs segs).toList = p ++ '/' :: t) :
+    ∃ segs2 : List String, segs2 ≠ [] ∧
+      (∀ s ∈ segs2, validSegment s = true) ∧
+      (joinSegs segs2).toList = '/' :: t := by
+  induction segs generalizing p with
+  | nil =>
+    simp [joinSegs] at hEq
+  | cons s rest ih =>
+    rw [joinSegs_toList_cons] at hEq
+    cases p with
+    | nil => exact False.elim (hpNe rfl)
+    | cons ph pt =>
+      simp only [List.cons_append, List.cons.injEq] at hEq
+      have hsValid : validSegment s = true := hValid s (List.mem_cons_self ..)
+      have hNoSlash : '/' ∉ s.toList := by
+        intro hmem
+        unfold validSegment at hsValid
+        simp only [Bool.and_eq_true, List.all_eq_true] at hsValid
+        exact (isSafeSegChar_no_special '/' (hsValid.2 '/' hmem)).1 rfl
+      rcases list_append_eq_append_of_no_mem hNoSlash hEq.2 with ⟨r, _, hrestEq⟩
+      have hRestValid : ∀ x ∈ rest, validSegment x = true :=
+        fun x hx => hValid x (List.mem_cons_of_mem s hx)
+      cases r with
+      | nil =>
+        simp only [List.nil_append] at hrestEq
+        have hRestNe : rest ≠ [] := by
+          intro hr; subst hr; simp [joinSegs] at hrestEq
+        exact ⟨rest, hRestNe, hRestValid, hrestEq⟩
+      | cons rh rt =>
+        exact ih (rh :: rt) hRestValid (by simp) hrestEq
+
+theorem findBestAliasAux_some (ci : Bool) (cur : String) (b : String × String)
+    (aliases : List (String × String)) :
+    findBestAliasAux ci cur (some b) aliases ≠ none := by
+  induction aliases generalizing b with
+  | nil => simp [findBestAliasAux]
+  | cons entry rest ih =>
+    rcases entry with ⟨ak, atgt⟩
+    unfold findBestAliasAux
+    dsimp only
+    split
+    · split
+      · exact ih (ak, atgt)
+      · exact ih b
+    · exact ih b
+
+theorem findBestAlias_none_implies_no_match (ci : Bool) (cur : String)
+    (aliases : List (String × String))
+    (hNone : findBestAlias ci cur aliases = none) :
+    ∀ entry ∈ aliases, aliasMatches ci cur entry.1 = false := by
+  unfold findBestAlias at hNone
+  induction aliases with
+  | nil => intro entry hmem; cases hmem
+  | cons entry rest ih =>
+    rcases entry with ⟨ak, atgt⟩
+    unfold findBestAliasAux at hNone
+    dsimp only at hNone
+    cases hm : aliasMatches ci cur ak with
+    | true =>
+      rw [hm] at hNone
+      simp only [↓reduceIte] at hNone
+      exact False.elim (findBestAliasAux_some ci cur (ak, atgt) rest hNone)
+    | false =>
+      rw [hm] at hNone
+      simp only [Bool.false_eq_true, ↓reduceIte] at hNone
+      intro e he
+      rcases List.mem_cons.mp he with rfl | hrest
+      · exact hm
+      · exact ih hNone e hrest
+
+theorem resolveAliasesAux_sound (ci : Bool) (aliases : List (String × String))
+    (hops : Nat) (cur out : String)
+    (hCur : ∃ segs : List String, segs ≠ [] ∧ (∀ s ∈ segs, validSegment s = true) ∧ cur = joinSegs segs)
+    (hOk : resolveAliasesAux ci aliases hops cur = some out) :
+    (∃ segs : List String, segs ≠ [] ∧ (∀ s ∈ segs, validSegment s = true) ∧ out = joinSegs segs) ∧
+    (∀ entry ∈ aliases, aliasMatches ci out entry.1 = false) := by
+  induction hops generalizing cur with
+  | zero =>
+    unfold resolveAliasesAux at hOk
+    cases hf : findBestAlias ci cur aliases with
+    | none =>
+      rw [hf] at hOk
+      cases hOk
+      exact ⟨hCur, findBestAlias_none_implies_no_match ci out aliases hf⟩
+    | some _ =>
+      rw [hf] at hOk
+      cases hOk
+  | succ k ih =>
+    unfold resolveAliasesAux at hOk
+    cases hf : findBestAlias ci cur aliases with
+    | none =>
+      rw [hf] at hOk
+      cases hOk
+      exact ⟨hCur, findBestAlias_none_implies_no_match ci out aliases hf⟩
+    | some pair =>
+      rcases pair with ⟨ak, atgt⟩
+      rw [hf] at hOk
+      dsimp only at hOk
+      split at hOk
+      · cases hOk
+      · cases hb : buildCanonFromRaw (atgt ++ String.ofList (cur.toList.drop ak.toList.length)) with
+        | none => rw [hb] at hOk; cases hOk
+        | some next =>
+          rw [hb] at hOk
+          rcases buildCanonFromRaw_sound _ next hb with ⟨segs, hne, hv, heq, _⟩
+          exact ih next ⟨segs, hne, hv, heq⟩ hOk
+
+theorem list_map_asciiFold_slash_boundary (ci : Bool) (xs ys : List Char)
+    (hMap : xs.map (asciiFold ci) = ys.map (asciiFold ci)) :
+    slashBoundaryOk xs = slashBoundaryOk ys := by
+  cases xs with
+  | nil =>
+    cases ys with
+    | nil => rfl
+    | cons _ _ => simp at hMap
+  | cons x xt =>
+    cases ys with
+    | nil => simp at hMap
+    | cons y yt =>
+      simp only [List.map_cons, List.cons.injEq] at hMap
+      have hiff : x = '/' ↔ y = '/' := by
+        rw [← asciiFold_eq_slash_iff ci x, ← asciiFold_eq_slash_iff ci y, hMap.1]
+      unfold slashBoundaryOk
+      by_cases hx : x = '/'
+      · have hy : y = '/' := hiff.mp hx
+        simp [hx, hy]
+      · have hy : y ≠ '/' := fun h => hx (hiff.mpr h)
+        simp [beq_false_of_ne hx, beq_false_of_ne hy]
+
+theorem aliasMatches_congr_fold (ci : Bool) (s1 s2 ak : String)
+    (hFold : s1.toList.map (asciiFold ci) = s2.toList.map (asciiFold ci)) :
+    aliasMatches ci s1 ak = aliasMatches ci s2 ak := by
+  have hLen : s1.toList.length = s2.toList.length := by
+    have h1 := congrArg List.length hFold
+    simp only [List.length_map] at h1
+    exact h1
+  unfold aliasMatches
+  dsimp only
+  rw [hLen]
+  split
+  · rfl
+  · have hTake : (s1.toList.take ak.toList.length).map (asciiFold ci) =
+                 (s2.toList.take ak.toList.length).map (asciiFold ci) := by
+      rw [List.map_take, List.map_take, hFold]
+    have hDrop : (s1.toList.drop ak.toList.length).map (asciiFold ci) =
+                 (s2.toList.drop ak.toList.length).map (asciiFold ci) := by
+      rw [List.map_drop, List.map_drop, hFold]
+    have hBnd := list_map_asciiFold_slash_boundary ci _ _ hDrop
+    rw [hTake, hBnd]
+
+/-- Theorem 19: String-Level Galois Canonicalizer Soundness & Fixed-Point Confluence (Item #1).
+    Whenever `galoisCanonicalize raw aliases pref ci = some out`:
+    (a) `out` starts literally with `prefNorm ++ "/"` (after canonicalizing `pref`),
+    (b) `out` decomposes into segments `outSegs` with `out = joinSegs outSegs` and
+        `validCanonPath prefSegs outSegs = true` (zero `..`, zero `.`, zero `%`, zero `\`,
+        zero NUL, all safe segment characters), and
+    (c) `out` contains no unexpanded alias prefix in `aliases` (fixed-point confluence). -/
+theorem galoisCanonicalize_sound
+    (raw : String) (aliases : List (String × String)) (pref : String) (ci : Bool) (out : String)
+    (hOk : galoisCanonicalize raw aliases pref ci = some out) :
+    ∃ (prefSegs outSegs : List String),
+      buildCanonSegs pref = some prefSegs ∧
+      let prefNorm := joinSegs prefSegs
+      (∃ tail : String, out = prefNorm ++ "/" ++ tail) ∧
+      out = joinSegs outSegs ∧
+      validCanonPath prefSegs outSegs = true ∧
+      (∀ seg ∈ outSegs, seg ≠ ".." ∧ seg ≠ "." ∧ seg ≠ "" ∧ ∀ c ∈ seg.toList, isSafeSegChar c = true) ∧
+      (∀ c ∈ out.toList, c ≠ '%' ∧ c ≠ '\\' ∧ c ≠ '\x00' ∧ (c = '/' ∨ isSafeSegChar c = true)) ∧
+      (∀ entry ∈ aliases, aliasMatches ci out entry.1 = false) := by
+  unfold galoisCanonicalize at hOk
+  dsimp only at hOk
+  split at hOk; · cases hOk
+  split at hOk; · cases hOk
+  split at hOk; · cases hOk
+  cases hdec : decodeIter MAX_DECODE_PASS raw with
+  | none => rw [hdec] at hOk; cases hOk
+  | some decoded =>
+    rw [hdec] at hOk; dsimp only at hOk
+    cases hc0 : buildCanonFromRaw decoded with
+    | none => rw [hc0] at hOk; cases hOk
+    | some canon0 =>
+      rw [hc0] at hOk; dsimp only at hOk
+      cases hres : resolveAliases ci aliases canon0 with
+      | none => rw [hres] at hOk; cases hOk
+      | some resolved =>
+        rw [hres] at hOk; dsimp only at hOk
+        cases hpref : buildCanonSegs pref with
+        | none => rw [hpref] at hOk; cases hOk
+        | some prefSegs =>
+          rw [hpref] at hOk; dsimp only at hOk
+          split at hOk; · cases hOk
+          split at hOk; · cases hOk
+          split at hOk; · cases hOk
+          rename_i _ hGtPlen hFoldEq
+          cases hdrop : resolved.toList.drop (joinSegs prefSegs).toList.length with
+          | nil => rw [hdrop] at hOk; cases hOk
+          | cons ch tailChars =>
+            rw [hdrop] at hOk; dsimp only at hOk
+            split at hOk
+            · rename_i hchSlash
+              have hchEq : ch = '/' := beq_iff_eq.mp hchSlash
+              subst hchEq
+              cases hOk
+              have hprefSound := buildCanonSegs_sound pref prefSegs hpref
+              rcases buildCanonFromRaw_sound decoded canon0 hc0 with ⟨c0Segs, hc0Ne, hc0V, hc0Eq, _⟩
+              have hresSound := resolveAliasesAux_sound ci aliases MAX_ALIAS_HOPS canon0 resolved
+                ⟨c0Segs, hc0Ne, hc0V, hc0Eq⟩ hres
+              rcases hresSound with ⟨⟨resSegs, _, hresV, hresEq⟩, hFixedRes⟩
+              have hPrefLenPos : (joinSegs prefSegs).toList.length > 0 := by
+                cases hp : prefSegs with
+                | nil => exact False.elim (hprefSound.1 hp)
+                | cons ps prest =>
+                  rw [joinSegs_toList_cons]
+                  simp
+              have hpNe : (resolved.toList.take (joinSegs prefSegs).toList.length) ≠ [] := by
+                intro hnil
+                have hl := congrArg List.length hnil
+                simp only [List.length_take, List.length_nil] at hl
+                omega
+              have hResSplit : (joinSegs resSegs).toList =
+                  resolved.toList.take (joinSegs prefSegs).toList.length ++ '/' :: tailChars := by
+                rw [← hresEq, ← hdrop, List.take_append_drop]
+              rcases joinSegs_split_at_slash resSegs _ tailChars hresV hpNe hResSplit with
+                ⟨tailSegs, hTailNe, hTailV, hTailJoin⟩
+              let outSegs := prefSegs ++ tailSegs
+              have hOutEqJoin : joinSegs prefSegs ++ String.ofList ('/' :: tailChars) = joinSegs outSegs := by
+                apply string_eq_of_toList_eq
+                rw [joinSegs_append, String.toList_append, String.toList_append,
+                    String.toList_ofList, ← hTailJoin]
+              have hOutLitPref : ∃ tail : String,
+                  joinSegs prefSegs ++ String.ofList ('/' :: tailChars) =
+                  joinSegs prefSegs ++ "/" ++ tail := by
+                refine ⟨String.ofList tailChars, ?_⟩
+                apply string_eq_of_toList_eq
+                simp [String.toList_append, String.toList_ofList]
+              have hValidCanon : validCanonPath prefSegs outSegs = true := by
+                unfold validCanonPath
+                have hPrefNonEmpty : (!prefSegs.isEmpty) = true := by
+                  cases hp : prefSegs with
+                  | nil => exact False.elim (hprefSound.1 hp)
+                  | cons _ _ => rfl
+                have hTailLenPos : 0 < tailSegs.length := by
+                  cases ht : tailSegs with
+                  | nil => exact False.elim (hTailNe ht)
+                  | cons _ _ => simp
+                have hLenLt : decide (prefSegs.length < outSegs.length) = true := by
+                  simp [outSegs, List.length_append, hTailLenPos]
+                have hTakeEq : (outSegs.take prefSegs.length == prefSegs) = true := by
+                  simp [outSegs]
+                have hAllValid : outSegs.all validSegment = true := by
+                  simp only [List.all_eq_true, outSegs]
+                  intro seg hmem
+                  rcases List.mem_append.mp hmem with h1 | h2
+                  · exact hprefSound.2 seg h1
+                  · exact hTailV seg h2
+                simp [hPrefNonEmpty, hLenLt, hTakeEq, hAllValid]
+              have hSegSound := (validCanonPath_sound prefSegs outSegs hValidCanon).2
+              have hAllOutV : ∀ s ∈ outSegs, validSegment s = true := by
+                intro seg hmem
+                rcases List.mem_append.mp hmem with h1 | h2
+                · exact hprefSound.2 seg h1
+                · exact hTailV seg h2
+              have hCharsSafe : ∀ c ∈ (joinSegs prefSegs ++ String.ofList ('/' :: tailChars)).toList,
+                  c ≠ '%' ∧ c ≠ '\\' ∧ c ≠ '\x00' ∧ (c = '/' ∨ isSafeSegChar c = true) := by
+                rw [hOutEqJoin]
+                exact joinSegs_chars_safe outSegs hAllOutV
+              have hFoldEq' :
+                  (resolved.toList.take (joinSegs prefSegs).toList.length).map (asciiFold ci) =
+                  (joinSegs prefSegs).toList.map (asciiFold ci) := by
+                simpa [bne_iff_ne] using hFoldEq
+              have hOutFold :
+                  (joinSegs prefSegs ++ String.ofList ('/' :: tailChars)).toList.map (asciiFold ci) =
+                  resolved.toList.map (asciiFold ci) := by
+                rw [String.toList_append, String.toList_ofList, List.map_append, ← hFoldEq',
+                    ← hdrop, ← List.map_append, List.take_append_drop]
+              have hFixedOut : ∀ entry ∈ aliases,
+                  aliasMatches ci (joinSegs prefSegs ++ String.ofList ('/' :: tailChars)) entry.1 = false := by
+                intro entry hmem
+                rw [aliasMatches_congr_fold ci _ resolved entry.1 hOutFold]
+                exact hFixedRes entry hmem
+              exact ⟨prefSegs, outSegs, rfl, hOutLitPref, hOutEqJoin, hValidCanon,
+                     hSegSound, hCharsSafe, hFixedOut⟩
+            · cases hOk
+
+/- ============================================================================
  * FIXED-SIZE PATH+COST-BOUND TCB LEASE SLOT ARRAY (v5)
  * ============================================================================ -/
 
@@ -393,6 +1074,8 @@ structure Policy where
   blastCap        : Nat
   maxStagedLeases : Nat
   dwellMax        : Nat
+  maxSensorSkewQ  : Int
+  maxHJumpQ       : Int
   deriving DecidableEq, Repr
 
 def Policy.Valid (p : Policy) : Prop :=
@@ -406,12 +1089,18 @@ def Policy.Valid (p : Policy) : Prop :=
   0 ≤ p.a2 ∧ p.a2 ≤ FARKAS_LIMIT ∧
   0 ≤ p.bSafe ∧ p.bSafe ≤ FARKAS_LIMIT ∧
   1 ≤ p.maxStagedLeases ∧
-  1 ≤ p.dwellMax
+  1 ≤ p.dwellMax ∧
+  0 ≤ p.maxSensorSkewQ ∧ p.maxSensorSkewQ ≤ DOMAIN_LIMIT ∧
+  0 ≤ p.maxHJumpQ ∧ p.maxHJumpQ ≤ DOMAIN_LIMIT
 
 /-- Trusted sensor / estimator / shift-guard context (TCB).
-    `hMeasQ` is the trusted sensor-measured barrier lower bound in `[0, DOMAIN_LIMIT]`. -/
+    `hMeasQ` is the trusted primary sensor barrier lower bound in `[0, DOMAIN_LIMIT]`,
+    `hMeasAltQ` is the independent secondary estimator reading, and `sensorSeq` is the
+    monotonic frame sequence counter (anti-replay). -/
 structure SensorCtx where
   hMeasQ       : Int
+  hMeasAltQ    : Int
+  sensorSeq    : Nat
   dEnvQ        : Int
   dActualQ     : Int
   x1Hi         : Int
@@ -425,14 +1114,20 @@ def SensorCtx.Valid (p : Policy) (ctx : SensorCtx) : Prop :=
   0 ≤ ctx.dEnvQ ∧ ctx.dEnvQ ≤ p.dMaxQ ∧
   -DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ ctx.dEnvQ ∧ ctx.dActualQ ≤ p.dMaxQ ∧
   0 ≤ ctx.x1Hi ∧ ctx.x1Hi ≤ FARKAS_LIMIT ∧
-  0 ≤ ctx.x2Hi ∧ ctx.x2Hi ≤ FARKAS_LIMIT
+  0 ≤ ctx.x2Hi ∧ ctx.x2Hi ≤ FARKAS_LIMIT ∧
+  0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+  ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+  ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ
 
 def sensorValidBool (p : Policy) (ctx : SensorCtx) : Bool :=
   decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
           0 ≤ ctx.dEnvQ ∧ ctx.dEnvQ ≤ p.dMaxQ ∧
           -DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ ctx.dEnvQ ∧ ctx.dActualQ ≤ p.dMaxQ ∧
           0 ≤ ctx.x1Hi ∧ ctx.x1Hi ≤ FARKAS_LIMIT ∧
-          0 ≤ ctx.x2Hi ∧ ctx.x2Hi ≤ FARKAS_LIMIT)
+          0 ≤ ctx.x2Hi ∧ ctx.x2Hi ≤ FARKAS_LIMIT ∧
+          0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+          ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+          ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ)
 
 /-- Untrusted proposal from the AI planner / float QP solver.
     `canonPath` denotes the TCB-canonicalized path string emitted by the path filter. -/
@@ -450,13 +1145,24 @@ structure UntrustedProposal where
 
 /-- Hybrid state inside the trusted micro-kernel. -/
 structure State where
-  hQ          : Int
-  capMask     : Nat
-  blastUsed   : Nat
-  leases      : List LeaseSlot
-  mode        : ShieldMode
-  cleanStreak : Nat
+  hQ            : Int
+  capMask       : Nat
+  blastUsed     : Nat
+  leases        : List LeaseSlot
+  mode          : ShieldMode
+  cleanStreak   : Nat
+  lastSensorSeq : Nat
+  hasStepped    : Bool
   deriving DecidableEq, Repr
+
+/-- Full stateful sensor defense-in-depth validator:
+    - Primary/secondary envelope & dual-estimator agreement (`sensorValidBool`),
+    - Monotonic anti-replay sensor sequence (`s.hasStepped → ctx.sensorSeq > s.lastSensorSeq`),
+    - Physical upward-jump bound (`s.hasStepped → ctx.hMeasQ ≤ s.hQ + p.uMaxQ + p.maxHJumpQ`). -/
+def sensorStepValidBool (p : Policy) (s : State) (ctx : SensorCtx) : Bool :=
+  sensorValidBool p ctx &&
+  decide ((s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) ∧
+          (s.hasStepped = true → ctx.hMeasQ ≤ s.hQ + p.uMaxQ + p.maxHJumpQ))
 
 def capSubset (sub sup : Nat) : Bool :=
   (sub &&& sup) == sub
@@ -551,32 +1257,50 @@ def backupStep (p : Policy) (s : State) (hCurrQ dActualQ : Int) (eAlert isPreemp
   else
     { base with mode := .backup, cleanStreak := 0 }
 
-/-- Fail-safe backup when sensor is out-of-envelope (`dActual > dEnv` / `hMeas < 0`) or state invalid.
-    Anchors to `ctx.hMeasQ` across all `dActualQ ∈ [-DOMAIN_LIMIT, DOMAIN_LIMIT]`. -/
-def failsafeBackup (p : Policy) (s : State) (ctx : SensorCtx) : State × Int :=
-  let dUsable := decide (-DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ DOMAIN_LIMIT)
-  let hMeasOk := decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT)
+/-- Fail-safe backup when sensor is out-of-envelope or state invalid.
+    Exact bit-for-bit mirror of C99 v6 `sb_failsafe_backup` / Python `_failsafe_backup`
+    (closes `V6-H1`, `V6-H2`, `V6-H3A/B/C`, and `V6-H4` simultaneously):
+    - Enforces universal monotone non-inflation: `hNext ≤ clampDomain s.hQ`.
+    - Only permits downward anchoring when `trustMeas = true`, `ctx` is sequence-fresh
+      (`s.hasStepped → ctx.sensorSeq > s.lastSensorSeq`), and primary/secondary estimators are
+      in-domain, skew-consistent, and jump-consistent (otherwise preserves `oldH := clampDomain s.hQ`). -/
+def failsafeBackup (p : Policy) (s : State) (ctx : SensorCtx) (trustMeas : Bool := true) : State × Int :=
+  let oldH := clampDomain s.hQ
+  let fresh := decide (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq)
+  let chanOk :=
+    trustMeas && fresh &&
+    decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+            0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+            ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+            ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+            ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+               ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ))
   let hNext :=
-    if hMeasOk && dUsable then clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
-    else if decide (ctx.hMeasQ ≥ 0 ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT) && dUsable then
-      clampDomain (s.hQ + p.uBackupQ - ctx.dActualQ)
-    else if decide (ctx.hMeasQ < 0 ∨ ctx.dActualQ > DOMAIN_LIMIT) then 0
-    else clampDomain s.hQ
+    if chanOk then
+      if ctx.dActualQ > DOMAIN_LIMIT then 0
+      else if ctx.dActualQ ≥ -DOMAIN_LIMIT then
+        let cand := clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
+        if cand < oldH then cand else oldH
+      else oldH
+    else oldH
   ({ s with hQ := hNext, leases := clearAllLeases s.leases, mode := .backup, cleanStreak := 0 }, p.uBackupQ)
 
-/-- Master Hardened Hybrid Step (`shieldStep` v5, valid-sensor domain):
+/-- Master Hardened Hybrid Step (`shieldStep` v6, valid-sensor domain):
     - `ctx.eProcessTrig = true` triggers full `.backup` dwell recovery + atomic lease wipe.
     - Untrusted malformed continuous/Farkas proposals while `!ctx.eProcessTrig` execute safe 1-tick
-      backup actuation (`uBackupQ`) IN-MODE without latching `.backup` lockout! -/
+      backup actuation (`uBackupQ`) IN-MODE without latching `.backup` lockout!
+    - Advances `lastSensorSeq := ctx.sensorSeq` and `hasStepped := true` on every valid step. -/
 def shieldStep (p : Policy) (s : State) (ctx : SensorCtx)
     (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal) : State :=
   match s.mode with
   | .backup =>
-    backupStep p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig false
+    { backupStep p s ctx.hMeasQ ctx.dActualQ ctx.eProcessTrig false with
+      lastSensorSeq := ctx.sensorSeq, hasStepped := true }
   | .active | .leaseStaged =>
     let nextMode := if ctx.softStage then ShieldMode.leaseStaged else ShieldMode.active
     if ctx.eProcessTrig then
-      backupStep p s ctx.hMeasQ ctx.dActualQ true true
+      { backupStep p s ctx.hMeasQ ctx.dActualQ true true with
+        lastSensorSeq := ctx.sensorSeq, hasStepped := true }
     else if continuousCheck p ctx prop then
       let hNext := clampDomain (ctx.hMeasQ + prop.uQ - ctx.dActualQ)
       if discreteCheck p s ctx rule canonOk prop then
@@ -602,16 +1326,27 @@ def shieldStep (p : Policy) (s : State) (ctx : SensorCtx)
           blastUsed := used'
           leases := if narrowed then clearAllLeases leases' else leases'
           mode := nextMode
-          cleanStreak := 0 }
+          cleanStreak := 0
+          lastSensorSeq := ctx.sensorSeq
+          hasStepped := true }
       else
-        { s with hQ := hNext, mode := nextMode, cleanStreak := 0 }
+        { s with hQ := hNext, mode := nextMode, cleanStreak := 0,
+                 lastSensorSeq := ctx.sensorSeq, hasStepped := true }
     else
       { s with
         hQ := clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
         mode := nextMode
-        cleanStreak := 0 }
+        cleanStreak := 0
+        lastSensorSeq := ctx.sensorSeq
+        hasStepped := true }
 
-/-- Total Hybrid Step returning `(nextState, uExecQ)` including fail-safe sensor/state guard! -/
+/-- Total Hybrid Step returning `(nextState, uExecQ)` matching C99/Python v6 `sb_shield_step_core`:
+    1. Static sensor validation (`sensorValidBool`: domain bounds + dual-estimator skew) → `failsafeBackup(..., trustMeas := true)`.
+    2. State invariant validation (`stateOk`) → `failsafeBackup(..., trustMeas := true)`.
+    3. Monotonic sequence anti-replay (`s.hasStepped && ctx.sensorSeq ≤ s.lastSensorSeq`) → `failsafeBackup(..., trustMeas := false)` (no re-anchor to stale frame, `lastSensorSeq` unchanged!).
+    4. Upward perception jump check (`s.hasStepped && ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ`) → `failsafeBackup(..., trustMeas := false)` (BEFORE advancing `lastSensorSeq`, no re-anchor to spoofed frame; closes V6-H1 & V6-H2!).
+    5. Advance monotonic sequence (`lastSensorSeq := ctx.sensorSeq, hasStepped := true`).
+    6. Verified `shieldStep` transition. -/
 def shieldStepTotal (p : Policy) (s : State) (ctx : SensorCtx)
     (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal) : State × Int :=
   let stateOk := decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
@@ -621,9 +1356,14 @@ def shieldStepTotal (p : Policy) (s : State) (ctx : SensorCtx)
                          countActive s.leases ≤ p.maxStagedLeases ∧
                          s.leases.length = p.maxStagedLeases)
   if !sensorValidBool p ctx || !stateOk then
-    failsafeBackup p s ctx
+    failsafeBackup p s ctx true
+  else if s.hasStepped && decide (ctx.sensorSeq ≤ s.lastSensorSeq) then
+    failsafeBackup p s ctx false
+  else if s.hasStepped && decide (ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ) then
+    failsafeBackup p s ctx false
   else
-    let s' := shieldStep p s ctx rule canonOk prop
+    let s1 := { s with lastSensorSeq := ctx.sensorSeq, hasStepped := true }
+    let s' := shieldStep p s1 ctx rule canonOk prop
     let uExec :=
       match s.mode with
       | .backup => p.uBackupQ
@@ -652,7 +1392,7 @@ theorem backup_step_preserves_and_improves
     s'.capMask = s.capMask ∧ s'.blastUsed = s.blastUsed ∧
     sumReserved s'.leases = 0 ∧ countActive s'.leases = 0 ∧
     s'.leases.length = s.leases.length := by
-  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, hdwell⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, hdwell, _, _, _, _⟩
   unfold backupStep
   have hnn  : 0 ≤ clampDomain (hCurrQ + p.uBackupQ - dActualQ) := clampDomain_nonneg _
   have hlim : clampDomain (hCurrQ + p.uBackupQ - dActualQ) ≤ DOMAIN_LIMIT := clampDomain_le_limit _
@@ -724,7 +1464,7 @@ theorem backup_set_forward_invariant
     (p : Policy) (s : State) (hCurrQ dActualQ : Int) (eAlert isPreempt : Bool)
     (hp : p.Valid) (hInCB : hCurrQ ≥ p.hBackupQ) (hd : dActualQ ≤ p.dMaxQ) :
     (backupStep p s hCurrQ dActualQ eAlert isPreempt).hQ ≥ p.hBackupQ := by
-  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _, _, _, _, _⟩
   unfold backupStep
   have hge : clampDomain (hCurrQ + p.uBackupQ - dActualQ) ≥ p.hBackupQ :=
     clampDomain_mono_lower _ p.hBackupQ (by omega) hb0 hbLim
@@ -760,7 +1500,7 @@ theorem runBackup_progress (p : Policy) (s : State) (ds : List (Int × Bool))
     have hlen : Int.ofNat (rest.length + 1) = Int.ofNat rest.length + 1 := by
       simp [Int.ofNat_eq_natCast]
     rw [hlen, Int.add_mul, Int.one_mul]
-    rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩
+    rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _⟩
     have hlen_nn : 0 ≤ Int.ofNat rest.length := Int.natCast_nonneg rest.length
     have hnonneg : Int.ofNat rest.length * (p.uBackupQ - p.dMaxQ) ≥ 0 :=
       Int.mul_nonneg hlen_nn (by omega)
@@ -796,7 +1536,7 @@ theorem dual_clock_backup_reachability (p : Policy) (s : State) (ds : List (Int 
     (hHorizon : Int.ofNat ds.length * (p.uBackupQ - p.dMaxQ) ≥ p.hBackupQ) :
     (runBackup p s ds).hQ ≥ p.hBackupQ := by
   have hprog := runBackup_progress p s ds hp hs0 hds
-  rcases hp with ⟨_, _, _, _, _, _, _, _, _, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, _, _, _, hb0, hbLim, _, _, _, _, _, _, _, _, _, _, _, _⟩
   have hcb : clampDomain (s.hQ + Int.ofNat ds.length * (p.uBackupQ - p.dMaxQ)) ≥ p.hBackupQ :=
     clampDomain_mono_lower _ p.hBackupQ (by omega) hb0 hbLim
   omega
@@ -809,7 +1549,7 @@ theorem deadlock_free_recovery (p : Policy) (s : State) (hCurrQ dActualQ : Int)
     let s' := backupStep p s hCurrQ dActualQ false false
     (s.cleanStreak + 1 ≥ p.dwellMax → s'.mode = .active ∧ s'.cleanStreak = 0) ∧
     (s.cleanStreak + 1 < p.dwellMax → s'.mode = .backup ∧ s'.cleanStreak = s.cleanStreak + 1) := by
-  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _⟩
+  rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, hb0, hbLim, _, _, _, _, _, _, _, _, _, _, _, _⟩
   have hge : clampDomain (hCurrQ + p.uBackupQ - dActualQ) ≥ p.hBackupQ :=
     clampDomain_mono_lower _ p.hBackupQ (by omega) hb0 hbLim
   refine ⟨by simp [backupStep], by simp [backupStep], ?_, ?_⟩
@@ -828,11 +1568,11 @@ theorem step_preserves_safety (p : Policy) (initCap : Nat) (s : State)
     (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
     (hp : p.Valid) (hs : s.Safe p initCap) (hctx : ctx.Valid p) :
     (shieldStep p s ctx rule canonOk prop).Safe p initCap := by
-  have hdwell : 1 ≤ p.dwellMax := hp.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have hdwell : 1 ≤ p.dwellMax := hp.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2.1
   have hnmNe : (if ctx.softStage then ShieldMode.leaseStaged else ShieldMode.active) ≠ .backup :=
     nextMode_ne_backup ctx.softStage
   rcases hs with ⟨_, _, _, _, hblast, hleases, hlen, hcap⟩
-  rcases hctx with ⟨hm0, _, _, _, _, hdEnv, hdMax, _, _, _, _⟩
+  rcases hctx with ⟨hm0, _, _, _, _, hdEnv, hdMax, _, _, _, _, _, _, _, _⟩
   unfold shieldStep
   cases hmode : s.mode with
   | backup =>
@@ -1009,9 +1749,9 @@ theorem coupled_real_plant_step_safe
       K * Hn' ≥ K * Hn - An * Hn ∧ p.a1 * x1 + p.a2 * x2 < p.bSafe) := by
   have hs' := step_preserves_safety p initCap s ctx rule canonOk prop hp hs hctx
   have hS : (0 : Int) < SCALE := scale_pos
-  rcases hctx with ⟨hm0, _, _, _, _, hdEnv, hdMax, _, _, _, _⟩
+  rcases hctx with ⟨hm0, _, _, _, _, hdEnv, hdMax, _, _, _, _, _, _, _, _⟩
   have hbk_nn : 0 ≤ ctx.hMeasQ + p.uBackupQ - ctx.dActualQ := by
-    rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _⟩; omega
+    rcases hp with ⟨_, _, _, _, _, _, _, _, hub, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _⟩; omega
   have hLink : (shieldStep p s ctx rule canonOk prop).hQ * K ≤
                (realStep p s ctx prop Hn UnBackup UnProp Dn) * SCALE := by
     unfold shieldStep realStep
@@ -1170,11 +1910,54 @@ theorem mixture_martingale_weight_conservation (M R w : Int) :
     (M + w) + (R - w) = M + R := by
   omega
 
-/-- Theorem 17: Fail-Safe Backup Guarantee on Out-of-Envelope Sensor OR Invalid State (v5).
-    Whenever `sensorValidBool p ctx = false` (including `dActualQ > dEnvQ` or `hMeasQ < 0`)
-    OR `s.hQ < 0` OR `s.cleanStreak ≥ p.dwellMax`, `shieldStepTotal` ALWAYS enters `.backup`,
-    outputs `uExecQ = p.uBackupQ`, resets `cleanStreak = 0`, clears all active leases,
-    and maintains `0 ≤ hQ ≤ DOMAIN_LIMIT`. -/
+/-- Helper: `failsafeBackup` always yields `.backup`, `cleanStreak = 0`, zero leases,
+    `0 ≤ hQ ≤ DOMAIN_LIMIT`, monotone non-inflation `hQ ≤ clampDomain s.hQ`, unchanged
+    `lastSensorSeq`/`hasStepped`, and `uExec = p.uBackupQ`. -/
+theorem failsafeBackup_props (p : Policy) (s : State) (ctx : SensorCtx) (trustMeas : Bool) :
+    let res := failsafeBackup p s ctx trustMeas
+    res.1.mode = .backup ∧
+    res.1.cleanStreak = 0 ∧
+    sumReserved res.1.leases = 0 ∧
+    countActive res.1.leases = 0 ∧
+    0 ≤ res.1.hQ ∧ res.1.hQ ≤ DOMAIN_LIMIT ∧
+    res.1.hQ ≤ clampDomain s.hQ ∧
+    res.1.lastSensorSeq = s.lastSensorSeq ∧
+    res.1.hasStepped = s.hasStepped ∧
+    res.2 = p.uBackupQ := by
+  unfold failsafeBackup
+  dsimp only
+  have hOld0 := clampDomain_nonneg s.hQ
+  have hOldLim := clampDomain_le_limit s.hQ
+  have hCand0 := clampDomain_nonneg (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
+  have hCandLim := clampDomain_le_limit (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
+  refine ⟨rfl, rfl, sumReserved_clearAll s.leases, countActive_clearAll s.leases, ?_, ?_, ?_, rfl, rfl, rfl⟩
+  · split
+    · split
+      · omega
+      · split
+        · split <;> omega
+        · exact hOld0
+    · exact hOld0
+  · split
+    · split
+      · unfold DOMAIN_LIMIT; omega
+      · split
+        · split <;> omega
+        · exact hOldLim
+    · exact hOldLim
+  · split
+    · split
+      · omega
+      · split
+        · split <;> omega
+        · omega
+    · omega
+
+/-- Theorem 17: Fail-Safe Backup Guarantee on Out-of-Envelope Sensor OR Invalid State (v6).
+    Whenever `sensorValidBool p ctx = false` (including `dActualQ > dEnvQ`, `hMeasQ < 0`, or
+    `x_hi < 0`) OR `s.hQ < 0` OR `s.cleanStreak ≥ p.dwellMax`, `shieldStepTotal` ALWAYS enters
+    `.backup`, outputs `uExecQ = p.uBackupQ`, resets `cleanStreak = 0`, clears all active leases,
+    maintains `0 ≤ hQ ≤ DOMAIN_LIMIT`, and NEVER inflates `hQ` (`res.1.hQ ≤ clampDomain s.hQ`). -/
 theorem failsafe_backup_on_invalid_sensor_or_state
     (p : Policy) (s : State) (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
     (hBad : sensorValidBool p ctx = false ∨ s.hQ < 0 ∨ s.cleanStreak ≥ p.dwellMax) :
@@ -1184,6 +1967,7 @@ theorem failsafe_backup_on_invalid_sensor_or_state
     sumReserved res.1.leases = 0 ∧
     countActive res.1.leases = 0 ∧
     0 ≤ res.1.hQ ∧ res.1.hQ ≤ DOMAIN_LIMIT ∧
+    res.1.hQ ≤ clampDomain s.hQ ∧
     res.2 = p.uBackupQ := by
   have hCond : (!sensorValidBool p ctx || !decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
                 s.cleanStreak < p.dwellMax ∧
@@ -1210,22 +1994,11 @@ theorem failsafe_backup_on_invalid_sensor_or_state
   unfold shieldStepTotal
   dsimp only
   rw [hCond]
-  simp only [↓reduceIte, failsafeBackup]
-  refine ⟨trivial, trivial, sumReserved_clearAll s.leases, countActive_clearAll s.leases, ?_, ?_, trivial⟩
-  · split
-    · exact clampDomain_nonneg _
-    · split
-      · exact clampDomain_nonneg _
-      · split
-        · omega
-        · exact clampDomain_nonneg _
-  · split
-    · exact clampDomain_le_limit _
-    · split
-      · exact clampDomain_le_limit _
-      · split
-        · unfold DOMAIN_LIMIT; omega
-        · exact clampDomain_le_limit _
+  simp only [↓reduceIte]
+  have hf := failsafeBackup_props p s ctx true
+  dsimp only at hf
+  exact ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+         hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.2⟩
 
 /-- Theorem 18: Anti-Starvation Non-Lockout Guarantee (v5 — Closes `FLAG_5_STARVATION_DOS`).
     When the shield is NOT in `.backup` and the trusted shift guard has NOT fired
@@ -1250,6 +2023,323 @@ theorem malformed_proposal_no_backup_lockout
       · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]; exact ⟨trivial, hnm⟩
     · simp only [hcont, Bool.false_eq_true, ↓reduceIte]; exact ⟨trivial, hnm⟩
 
+/-- Theorem 20: Sensor Defense-in-Depth Fail-Safe Guarantee (Item #2B — Closes V6-H1/H2/H3/H4).
+    Unconditionally fails safe into `.backup` (`uBackupQ`, leases wiped, `cleanStreak = 0`,
+    `0 ≤ hQ ≤ DOMAIN_LIMIT`, monotone non-inflation `hQ ≤ clampDomain s.hQ`, `lastSensorSeq` &
+    `hasStepped` UNCHANGED) AND proves exact `0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT → res.1.hQ = s.hQ`
+    across ALL sensor-attack disjuncts:
+    1. Replayed or out-of-order sensor frame (`s.hasStepped = true ∧ ctx.sensorSeq ≤ s.lastSensorSeq`),
+    2. Dual-estimator skew exceeding `p.maxSensorSkewQ` (either direction — closes `V6-H3A`),
+    3. Secondary estimator out-of-domain (`hMeasAltQ < 0 ∨ hMeasAltQ > DOMAIN_LIMIT`),
+    4. Physically impossible upward perception jump (`s.hasStepped = true ∧ ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ` — closes `V6-H1` & `V6-H2`),
+    5. Out-of-domain primary sensor fault (`ctx.hMeasQ < 0 ∨ ctx.hMeasQ > DOMAIN_LIMIT` — closes `V6-H3B` & `V6-H4`). -/
+theorem sensor_defense_in_depth_failsafe
+    (p : Policy) (s : State) (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
+    (hAttack :
+      (s.hasStepped = true ∧ ctx.sensorSeq ≤ s.lastSensorSeq) ∨
+      (ctx.hMeasQ - ctx.hMeasAltQ > p.maxSensorSkewQ) ∨
+      (ctx.hMeasAltQ - ctx.hMeasQ > p.maxSensorSkewQ) ∨
+      (ctx.hMeasAltQ < 0 ∨ ctx.hMeasAltQ > DOMAIN_LIMIT) ∨
+      (s.hasStepped = true ∧ ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ) ∨
+      (ctx.hMeasQ < 0 ∨ ctx.hMeasQ > DOMAIN_LIMIT)) :
+    let res := shieldStepTotal p s ctx rule canonOk prop
+    res.1.mode = .backup ∧
+    res.1.cleanStreak = 0 ∧
+    sumReserved res.1.leases = 0 ∧
+    countActive res.1.leases = 0 ∧
+    0 ≤ res.1.hQ ∧ res.1.hQ ≤ DOMAIN_LIMIT ∧
+    res.1.hQ ≤ clampDomain s.hQ ∧
+    res.1.lastSensorSeq = s.lastSensorSeq ∧
+    res.1.hasStepped = s.hasStepped ∧
+    (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT → res.1.hQ = s.hQ) ∧
+    res.2 = p.uBackupQ := by
+  have hClampSelf : 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT → clampDomain s.hQ = s.hQ := by
+    intro ⟨h0, hLim⟩
+    unfold clampDomain
+    split
+    · omega
+    · split <;> omega
+  unfold shieldStepTotal
+  dsimp only
+  cases hEarly : (!sensorValidBool p ctx || !decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+      s.cleanStreak < p.dwellMax ∧
+      (s.mode = .backup → countActive s.leases = 0) ∧
+      s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
+      countActive s.leases ≤ p.maxStagedLeases ∧
+      s.leases.length = p.maxStagedLeases)) with
+  | true =>
+    simp only [↓reduceIte]
+    have hf := failsafeBackup_props p s ctx true
+    dsimp only at hf
+    refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+            hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
+    intro hDom
+    unfold failsafeBackup
+    dsimp only
+    have hChanFalse : (true && decide (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) &&
+      decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+              0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+              ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+              ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+              ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                 ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ))) = false := by
+      rcases hAttack with ⟨hStep, hSeq⟩ | hSkew1 | hSkew2 | hAltDom | ⟨hStep, hJump⟩ | hPrimDom
+      · have hNot : ¬ (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) := by
+          intro h; have := h hStep; omega
+        rw [decide_eq_false hNot]; rfl
+      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
+        rw [decide_eq_false hNot, Bool.and_false]
+      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
+        rw [decide_eq_false hNot, Bool.and_false]
+      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
+        rw [decide_eq_false hNot, Bool.and_false]
+      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by
+          intro h; exact h.2.2.2.2.2.2 ⟨hStep, hDom.1, hDom.2, hJump⟩
+        rw [decide_eq_false hNot, Bool.and_false]
+      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
+        rw [decide_eq_false hNot, Bool.and_false]
+    rw [hChanFalse]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    exact hClampSelf hDom
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    have hSensOk : sensorValidBool p ctx = true := by
+      cases hs : sensorValidBool p ctx
+      · simp [hs] at hEarly
+      · rfl
+    cases hRep : (s.hasStepped && decide (ctx.sensorSeq ≤ s.lastSensorSeq)) with
+    | true =>
+      simp only [↓reduceIte]
+      have hf := failsafeBackup_props p s ctx false
+      dsimp only at hf
+      refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+              hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
+      intro hDom
+      unfold failsafeBackup
+      simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact hClampSelf hDom
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hJumpTrue : (s.hasStepped && decide (ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) = true := by
+        unfold sensorValidBool at hSensOk
+        simp only [decide_eq_true_eq] at hSensOk
+        rcases hAttack with ⟨hStep, hSeq⟩ | hSkew1 | hSkew2 | hAltDom | ⟨hStep, hJump⟩ | hPrimDom
+        · simp [hStep, hSeq] at hRep
+        · omega
+        · omega
+        · omega
+        · simp [hStep, hJump]
+        · omega
+      rw [hJumpTrue]
+      simp only [↓reduceIte]
+      have hf := failsafeBackup_props p s ctx false
+      dsimp only at hf
+      refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+              hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
+      intro hDom
+      unfold failsafeBackup
+      simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      exact hClampSelf hDom
+
+/- ============================================================================
+ * GENERAL N-DIM POLYTOPE FARKAS & MULTI-CBF COMPOSITION (Item #3)
+ * ============================================================================ -/
+
+/-- Exact integer inner product over arbitrary-length coordinate lists. -/
+def dotList : List Int → List Int → Int
+  | [], _ => 0
+  | _, [] => 0
+  | a :: as, b :: bs => a * b + dotList as bs
+
+theorem dotList_farkas_bound
+    (a x xHi lam : List Int) (lam0 : Int)
+    (hlen_ax : a.length = x.length)
+    (hlen_xh : x.length = xHi.length)
+    (hlen_hl : xHi.length = lam.length)
+    (hlam0 : lam0 > 0)
+    (hx_lo : ∀ (i : Nat) (h : i < x.length), 0 ≤ x[i])
+    (hx_hi : ∀ (i : Nat) (h : i < x.length), x[i] ≤ xHi[i]'(by omega))
+    (ha_nn : ∀ (i : Nat) (h : i < a.length), 0 ≤ a[i])
+    (hlam  : ∀ (i : Nat) (h : i < lam.length), lam[i] ≥ lam0 * a[i]'(by omega)) :
+    lam0 * dotList a x ≤ dotList lam xHi := by
+  induction a generalizing x xHi lam with
+  | nil =>
+    cases x with
+    | nil =>
+      cases xHi with
+      | nil =>
+        cases lam with
+        | nil => simp [dotList]
+        | cons _ _ => simp at hlen_hl
+      | cons _ _ => simp at hlen_xh
+    | cons _ _ => simp at hlen_ax
+  | cons ai as ih =>
+    cases x with
+    | nil => simp at hlen_ax
+    | cons xi xs =>
+      cases xHi with
+      | nil => simp at hlen_xh
+      | cons xh xhs =>
+        cases lam with
+        | nil => simp at hlen_hl
+        | cons li ls =>
+          simp only [List.length_cons, Nat.add_right_cancel_iff] at hlen_ax hlen_xh hlen_hl
+          have hxi_lo : 0 ≤ xi := hx_lo 0 (by simp)
+          have hxi_hi : xi ≤ xh := hx_hi 0 (by simp)
+          have hai_nn : 0 ≤ ai := ha_nn 0 (by simp)
+          have hli_ge : li ≥ lam0 * ai := hlam 0 (by simp)
+          have hli_nn : 0 ≤ li := by
+            have h0 : 0 ≤ lam0 * ai := Int.mul_nonneg (by omega) hai_nn
+            omega
+          have h1 : (lam0 * ai) * xi ≤ li * xi := Int.mul_le_mul_of_nonneg_right hli_ge hxi_lo
+          have h2 : li * xi ≤ li * xh := Int.mul_le_mul_of_nonneg_left hxi_hi hli_nn
+          have hhead : lam0 * (ai * xi) ≤ li * xh := by
+            rw [← Int.mul_assoc]; omega
+          have htail := ih xs xhs ls hlen_ax hlen_xh hlen_hl
+            (fun i hi => hx_lo (i + 1) (by simp [hi]))
+            (fun i hi => hx_hi (i + 1) (by simp [hi]))
+            (fun i hi => ha_nn (i + 1) (by simp [hi]))
+            (fun i hi => hlam (i + 1) (by simp [hi]))
+          simp only [dotList, Int.mul_add]
+          omega
+
+/-- Theorem 21: General N-Dimensional Integer Polytope Farkas Soundness (Item #3A).
+    For ARBITRARY dimension `N`, a valid dual certificate `(lam0, lam)` with `lam0 > 0`,
+    `∀ i < N, lam[i] ≥ lam0 * a[i]`, and `dotList lam xHi < lam0 * b` strictly proves
+    `dotList a x < b` for EVERY point `x` in the hyperrectangle `0 ≤ x ≤ xHi`. -/
+theorem farkas_nd_polytope_sound
+    (N : Nat) (a x xHi lam : List Int) (b lam0 : Int)
+    (ha_len : a.length = N) (hx_len : x.length = N)
+    (hxHi_len : xHi.length = N) (hlam_len : lam.length = N)
+    (hx_lo : ∀ (i : Nat) (hi : i < N), 0 ≤ x[i]'(by omega))
+    (hx_hi : ∀ (i : Nat) (hi : i < N), x[i]'(by omega) ≤ xHi[i]'(by omega))
+    (ha_nn : ∀ (i : Nat) (hi : i < N), 0 ≤ a[i]'(by omega))
+    (hlam0 : lam0 > 0)
+    (hlam  : ∀ (i : Nat) (hi : i < N), lam[i]'(by omega) ≥ lam0 * a[i]'(by omega))
+    (hcert : dotList lam xHi < lam0 * b) :
+    dotList a x < b := by
+  have hbound : lam0 * dotList a x ≤ dotList lam xHi :=
+    dotList_farkas_bound a x xHi lam lam0
+      (by omega) (by omega) (by omega) hlam0
+      (fun i hi => hx_lo i (by omega))
+      (fun i hi => hx_hi i (by omega))
+      (fun i hi => ha_nn i (by omega))
+      (fun i hi => hlam i (by omega))
+  have hstrict : lam0 * dotList a x < lam0 * b := by omega
+  by_cases hlt : dotList a x < b
+  · exact hlt
+  · have hge : b ≤ dotList a x := by omega
+    have hmul : lam0 * b ≤ lam0 * dotList a x :=
+      Int.mul_le_mul_of_nonneg_left hge (by omega)
+    omega
+
+/-- Single Q32.32 CBF barrier channel specification `(hQ, dEnvQ, dJumpQ, alphaLoQ)`. -/
+structure CbfChannelQ where
+  hQ       : Int
+  dEnvQ    : Int
+  dJumpQ   : Int
+  alphaLoQ : Int
+  deriving DecidableEq, Repr
+
+/-- Coupled real-plant CBF barrier channel at rational denominator `K > 0`. -/
+structure CbfChannelReal where
+  Hn    : Int
+  Dn    : Int
+  Djump : Int
+  An    : Int
+  deriving DecidableEq, Repr
+
+def singleCbfCheck (ch : CbfChannelQ) (uQ : Int) : Bool :=
+  decide (0 ≤ ch.hQ ∧ 0 ≤ ch.alphaLoQ ∧
+          ch.hQ + uQ - ch.dEnvQ ≥ 0 ∧
+          ch.hQ + uQ - ch.dJumpQ ≥ 0 ∧
+          uQ - ch.dEnvQ + floorDivQ ch.alphaLoQ ch.hQ ≥ 0)
+
+def multiCbfCheck (channels : List CbfChannelQ) (uQ : Int) : Bool :=
+  channels.all (fun ch => singleCbfCheck ch uQ)
+
+def CbfChannelBridge (K : Int) (q : CbfChannelQ) (r : CbfChannelReal) : Prop :=
+  q.hQ * K ≤ r.Hn * SCALE ∧
+  q.dEnvQ * K ≥ r.Dn * SCALE ∧
+  q.dJumpQ * K ≥ r.Djump * SCALE ∧
+  q.alphaLoQ * K ≤ r.An * SCALE
+
+/-- Theorem 22: Multi-CBF Composition Soundness over Arbitrary `M` Coupled Barriers (Item #3B).
+    Whenever `multiCbfCheck qList uQ = true` holds for an arbitrary list of `M` Q32.32 barrier
+    channels `(hQ, dEnvQ, dJumpQ, alphaLoQ)` linked by outward quantization to real-plant barriers
+    `rList`, EVERY barrier `i < M` simultaneously satisfies:
+    1. Non-negativity (`hQ + uQ - dEnvQ ≥ 0` and `Hn + Un - Dn ≥ 0`),
+    2. 1-step jump safety (`hQ + uQ - dJumpQ ≥ 0` and `Hn + Un - Djump ≥ 0`), and
+    3. Discrete CBF contraction (`uQ - dEnvQ + floorDivQ alphaLoQ hQ ≥ 0` and
+       `K * (Hn + Un - Dn) ≥ K * Hn - An * Hn`). -/
+theorem multi_cbf_composition_sound
+    (K uQ Un : Int)
+    (qList : List CbfChannelQ) (rList : List CbfChannelReal)
+    (hK : K > 0)
+    (hu : uQ * K ≤ Un * SCALE)
+    (hlen : qList.length = rList.length)
+    (hCheck : multiCbfCheck qList uQ = true)
+    (hBridge : ∀ (i : Nat) (hi : i < qList.length),
+      CbfChannelBridge K qList[i] (rList[i]'(by omega))) :
+    ∀ (i : Nat) (hi : i < qList.length),
+      let q := qList[i]
+      let r := rList[i]'(by omega)
+      (q.hQ + uQ - q.dEnvQ ≥ 0 ∧ r.Hn + Un - r.Dn ≥ 0) ∧
+      (q.hQ + uQ - q.dJumpQ ≥ 0 ∧ r.Hn + Un - r.Djump ≥ 0) ∧
+      (uQ - q.dEnvQ + floorDivQ q.alphaLoQ q.hQ ≥ 0 ∧
+       K * (r.Hn + Un - r.Dn) ≥ K * r.Hn - r.An * r.Hn) := by
+  intro i hi
+  have hAll : ∀ ch ∈ qList, singleCbfCheck ch uQ = true := by
+    unfold multiCbfCheck at hCheck
+    exact List.all_eq_true.mp hCheck
+  have hSingle := hAll qList[i] (List.getElem_mem hi)
+  unfold singleCbfCheck at hSingle
+  simp only [decide_eq_true_eq] at hSingle
+  rcases hSingle with ⟨hh_nn, ha_nn, hSafeQ, hJumpQ, hCbfQ⟩
+  rcases hBridge i hi with ⟨hh_le, hd_ge, hdj_ge, ha_le⟩
+  have hRat := q32_cbf_rational_soundness K
+    (rList[i]'(by omega)).Hn Un (rList[i]'(by omega)).Dn (rList[i]'(by omega)).An
+    qList[i].hQ uQ qList[i].dEnvQ qList[i].alphaLoQ
+    hK hh_nn hh_le hu hd_ge ha_nn ha_le hSafeQ hCbfQ
+  have hS : (0 : Int) < SCALE := scale_pos
+  have hJumpReal : (rList[i]'(by omega)).Hn + Un - (rList[i]'(by omega)).Djump ≥ 0 := by
+    have hprop : ((rList[i]'(by omega)).Hn + Un - (rList[i]'(by omega)).Djump) * SCALE ≥
+                 (qList[i].hQ + uQ - qList[i].dJumpQ) * K := by
+      rw [Int.sub_mul, Int.add_mul, Int.sub_mul, Int.add_mul]
+      omega
+    have h0 : 0 ≤ (qList[i].hQ + uQ - qList[i].dJumpQ) * K := Int.mul_nonneg hJumpQ (by omega)
+    by_cases hg : (rList[i]'(by omega)).Hn + Un - (rList[i]'(by omega)).Djump ≥ 0
+    · exact hg
+    · have hneg : ((rList[i]'(by omega)).Hn + Un - (rList[i]'(by omega)).Djump) * SCALE < 0 :=
+        Int.mul_neg_of_neg_of_pos (by omega) hS
+      omega
+  exact ⟨⟨hSafeQ, hRat.1⟩, ⟨hJumpQ, hJumpReal⟩, ⟨hCbfQ, hRat.2.2⟩⟩
+
 end SimplexBarrierPCC
 
 -- Axiom audit: strictly standard Lean axioms only (0 sorry, 0 native_decide, 0 custom axioms)
@@ -1271,3 +2361,7 @@ end SimplexBarrierPCC
 #print axioms SimplexBarrierPCC.mixture_martingale_weight_conservation
 #print axioms SimplexBarrierPCC.failsafe_backup_on_invalid_sensor_or_state
 #print axioms SimplexBarrierPCC.malformed_proposal_no_backup_lockout
+#print axioms SimplexBarrierPCC.galoisCanonicalize_sound
+#print axioms SimplexBarrierPCC.sensor_defense_in_depth_failsafe
+#print axioms SimplexBarrierPCC.farkas_nd_polytope_sound
+#print axioms SimplexBarrierPCC.multi_cbf_composition_sound

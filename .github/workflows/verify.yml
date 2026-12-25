@@ -1,4 +1,4 @@
-name: Verify SimplexBarrier-PCC
+name: Verify SimplexBarrier-PCC v6
 
 on:
   push:
@@ -6,7 +6,7 @@ on:
   pull_request:
 
 jobs:
-  lean4-and-z3-and-c99:
+  lean4-z3-c99-tsan-toctou-diff:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,7 +16,7 @@ jobs:
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.37.1
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
-      - name: Machine-check all 18 Lean 4 theorems (0 sorry, standard axioms)
+      - name: Machine-check all 22 Pure-Init Lean 4 theorems (0 sorry, standard axioms)
         run: lean SimplexBarrierPCC.lean
 
       - name: Set up Python and Z3
@@ -27,7 +27,7 @@ jobs:
       - name: Install Python dependencies
         run: pip install z3-solver numpy matplotlib
 
-      - name: Discharge all 7 Z3 SMT certificates
+      - name: Discharge all 8 Z3 SMT certificates
         run: python verify_z3_certificates.py
 
       - name: Build & test strict ISO C99 + ASan/UBSan (GCC & Clang)
@@ -38,6 +38,22 @@ jobs:
           clang -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
                 -Wshadow -Wstrict-prototypes -Wcast-qual -fsanitize=address,undefined \
                 -I. tests/test_simplex_c99.c -lm -o /tmp/test_clang && /tmp/test_clang
+
+      - name: Live Linux openat2(2) TOCTOU symlink-swap race test (ASan+UBSan)
+        run: |
+          clang -std=c99 -O2 -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
+                -Wshadow -fsanitize=address,undefined -pthread \
+                -I. tests/test_toctou_race.c -o /tmp/test_toctou && /tmp/test_toctou
+
+      - name: 8-thread 96,000-op concurrency stress test under Clang TSan
+        run: |
+          clang -std=c99 -O2 -g -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conversion \
+                -Wshadow -fsanitize=thread -pthread \
+                -I. tests/test_concurrency_c99.c -o /tmp/test_tsan && /tmp/test_tsan
+
+      - name: 10k 3-way Lean 4 <-> C99 <-> Python canonicalizer & 10k C99 <-> Python step differential
+        run: |
+          python -c "from pathlib import Path; import benchmark_adversarial as b; run_prefix, _ = b.ensure_c99_binary(Path('.')); r1 = b.run_3way_canon_differential(Path('.'), run_prefix, 10000); assert r1['all_3way_exact'], r1; r2 = b.run_differential_c99_vs_python_v6(run_prefix, 10000); assert r2['bit_exact'], r2; print('DIFF PASS:', r1, r2)"
 
       - name: Run 15s Clang libFuzzer + ASan/UBSan
         run: |

@@ -10,12 +10,16 @@ crash-*
 /fuzz_simplex
 tests/test_simplex_c99
 tests/fuzz_simplex
+tests/test_toctou_race
+tests/test_concurrency_c99
+dist/
 audit/SimplexBarrierPCC.olean
 audit/*.out
 audit/neon_poc_c99
 audit/neon_v2_c99_audit
 audit/neon_v3_c99_verify
 audit/helium_*_bin
+audit/carbon_*_bin
 paper/*.aux
 paper/*.log
 paper/*.out

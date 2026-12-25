@@ -1,19 +1,22 @@
 """
-SimplexBarrier-PCC v5 — Honest, Unclamped, Cross-Platform Adversarial & Statistical Audit
+SimplexBarrier-PCC v6 — Honest, Unclamped, Cross-Platform Adversarial & Statistical Audit
 =========================================================================================
-Hardened with ALL v5 fixes:
-  1. Cross-platform C99 build (auto-detects native `clang`/`gcc`/`cc`, WSL fallback on Windows).
-  2. 10,000-vector bit-exact C99 v5 <-> Python v5 differential test covering:
-       - Both `case_insensitive = False` AND `True`, both `d_jump_q = 0` AND `d_jump_q = d_max_q`
-       - Case-swapped lease commits/aborts (`/safe/a.txt` vs `/safe/A.TXT`), `/SAFE/notes.txt`
-       - `clean_streak >= dwell_max`, `BACKUP` with active lease, `d_actual_q > d_max_q`
-       - Malformed proposals (`farkas=(0,0,0)`, `u_q=2^60`) with `e_process_trig = False` vs `True`
-  3. 100M-step 5-seed null H0 Ville's inequality verification + `delta=1e-25` `log_cap` sanity check.
-  4. ZERO-CLAMP, ZERO-ORACLE, ZERO-WARMUP, FAIR-COVERAGE 5-seed closed-loop benchmark:
-       - Uses FIRST-CLASS INTEGER `Policy.d_jump_q = to_q32_ceil(drift_shift)` for
-         `SimplexBarrier_PCC_v5_JumpMargin` (ZERO external float64 wrapper!).
-       - Samples benign `h_init` across `[0.20, 1.85]` (including the sub-margin strip `[0.20, 0.45]`)
-         so `JumpMargin`'s TRUE agility-vs-conservatism benign blocking cost is measured fairly!
+Hardened with ALL v6 verification suites:
+  1. Cross-platform C99 build (auto-detects native `clang`/`gcc`/`cc`, WSL fallback on Windows)
+     with strict `-Werror -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes`.
+  2. 3-way 10,000-vector Lean 4 <-> C99 <-> Python string-canonicalizer differential test
+     (`lean --run tests/lean_canon_oracle.lean` vs C99 `--canon-diff` vs Python `galois_canonicalize`).
+  3. 10,000-vector bit-exact C99 v6 <-> Python v6 step differential test (75-in / 30-out protocol)
+     covering multi-CBF (`n_cbfs=1..4`), N-dim Farkas (`n_dims=1..8`), sensor replay/skew/jump,
+     per-tool budgets, rate limits, cap expiry, audit chain hash parity, and v5 regressions.
+  4. 100M-step 5-seed null H0 Ville's inequality verification + `delta=1e-25` `log_cap` sanity check.
+  5. Distribution Misspecification Audit comparing Gaussian `VilleMixtureShiftGuard` vs
+     distribution-free `BoundedSubGaussianShiftGuard` under:
+       (a) Gaussian H0,
+       (b) Heavy-tailed Student-t (nu=3) H0 (variance-matched scale = sigma0 / sqrt(3)),
+       (c) AR(1) autocorrelated (rho=0.5) H0 (exact marginal N(0, sigma0^2)),
+     reporting BOTH anytime FPR and 3x shift detection delay transparently.
+  6. ZERO-CLAMP, ZERO-ORACLE, ZERO-WARMUP, FAIR-COVERAGE 5-seed closed-loop Pareto benchmark.
 """
 
 from __future__ import annotations
@@ -27,18 +30,21 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
 from simplex_barrier_pcc import (
     ActionOp,
+    BoundedSubGaussianShiftGuard,
     LeaseSlot,
     Policy,
     Proposal,
     Reason,
     SB_DOMAIN_LIMIT_Q32,
+    SB_FARKAS_LIMIT,
     SB_MAX_LEASES,
+    SB_MAX_TOOLS,
     SB_SCALE_Q32,
     SensorCtx,
     ShieldMode,
@@ -46,9 +52,18 @@ from simplex_barrier_pcc import (
     ToolRule,
     VilleMixtureShiftGuard,
     closed_form_latency_drift,
+    galois_canonicalize,
     shield_step,
     to_q32_ceil,
     to_q32_floor,
+)
+
+STD_ALIASES: Tuple[Tuple[str, str], ...] = (
+    ("/safe/tmp_link", "/prod/db"),
+    ("/safe/ssl_link", "/etc/ssl"),
+    ("/safe/a", "/safe/b"),
+    ("/safe/a/secret", "/etc/passwd"),
+    ("/safe/ok_link", "/safe/reports/q4.json"),
 )
 
 
@@ -68,7 +83,7 @@ def detect_c99_runner(work_dir: Path) -> Tuple[List[str], List[str], str]:
         cc_path = shutil.which(cc)
         if cc_path:
             ext = ".exe" if platform.system() == "Windows" else ""
-            out_bin = str(Path(tempfile.gettempdir()) / f"test_simplex_c99_v5{ext}")
+            out_bin = str(Path(tempfile.gettempdir()) / f"test_simplex_c99_v6{ext}")
             compile_cmd = [
                 cc_path, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
                 "-Wconversion", "-Wsign-conversion", "-Wshadow", "-Wstrict-prototypes", "-Wcast-qual",
@@ -77,7 +92,7 @@ def detect_c99_runner(work_dir: Path) -> Tuple[List[str], List[str], str]:
             return compile_cmd, [out_bin], f"native:{cc}"
 
     if platform.system() == "Windows" and shutil.which("wsl"):
-        out_bin = "/tmp/test_simplex_c99_v5"
+        out_bin = "/tmp/test_simplex_c99_v6"
         compile_cmd = [
             "wsl", "--cd", str(work_dir), "--",
             "clang", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", "-Wpedantic",
@@ -89,6 +104,17 @@ def detect_c99_runner(work_dir: Path) -> Tuple[List[str], List[str], str]:
     raise RuntimeError("No C99 compiler found (install clang or gcc on PATH).")
 
 
+def detect_lean_oracle_cmd(work_dir: Path) -> Optional[List[str]]:
+    lean_bin = shutil.which("lean")
+    if lean_bin:
+        return [lean_bin, "--run", str(work_dir / "tests" / "lean_canon_oracle.lean")]
+    if platform.system() == "Windows" and shutil.which("wsl"):
+        probe = subprocess.run(["wsl", "--", "bash", "-c", "command -v lean"], capture_output=True, text=True)
+        if probe.returncode == 0 and probe.stdout.strip():
+            return ["wsl", "--cd", str(work_dir), "--", "lean", "--run", "tests/lean_canon_oracle.lean"]
+    return None
+
+
 def ensure_c99_binary(work_dir: Path) -> Tuple[List[str], str]:
     compile_cmd, run_prefix, backend = detect_c99_runner(work_dir)
     subprocess.run(compile_cmd, check=True)
@@ -98,32 +124,150 @@ def ensure_c99_binary(work_dir: Path) -> Tuple[List[str], str]:
 def run_c99_benchmarks(run_prefix: List[str]) -> dict:
     proc = subprocess.run(run_prefix + ["--bench"], text=True, capture_output=True, check=True)
     print(proc.stdout.strip())
-    out: Dict[str, dict] = {"typical": {}, "worst_case": {}}
+    out: Dict[str, dict] = {"typical": {}, "worst_case": {}, "amplification": {}}
     for line in proc.stdout.splitlines():
-        target = out["typical"] if line.startswith("C99_BENCH_TYP") else (out["worst_case"] if line.startswith("C99_BENCH_WC") else None)
-        if target is not None:
+        if line.startswith("C99_BENCH_TYP"):
+            target = out["typical"]
+        elif line.startswith("C99_BENCH_WC"):
+            target = out["worst_case"]
+        elif line.startswith("C99_BENCH_AMPLIFICATION"):
             for tok in line.split():
                 if "=" in tok:
                     k, v = tok.split("=", 1)
-                    if k in ("n", "len", "p50_ns", "p99_ns", "p999_ns", "max_ns"):
-                        target[k] = int(v)
+                    out["amplification"][k] = float(v)
+            continue
+        else:
+            continue
+        for tok in line.split():
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                if k in ("n", "len", "p50_ns", "p99_ns", "p999_ns", "max_ns"):
+                    target[k] = int(v)
     return out
 
 
-def run_differential_c99_vs_python(run_prefix: List[str], n_vectors: int = 10000) -> dict:
-    rng = random.Random(20261224)
+def run_3way_canon_differential(work_dir: Path, run_prefix: List[str], n_vectors: int = 10000) -> dict:
+    """3-way Lean 4 <-> C99 <-> Python bit-exact string canonicalizer differential test."""
+    rng = random.Random(20261225)
+    seed_paths = [
+        "/safe/ok.json", "/safe/a.txt", "/safe/A.TXT", "/SAFE/notes.txt", "/safe//a.txt",
+        "/safe/ok_link", "/safe/ok_link/extra", "/safe/a/file.txt", "/safe/a/secret",
+        "/safe/a/secret/x", "/safe/tmp_link", "/safe/TMP_LINK", "/safe/ssl_link/../passwd",
+        "/safe/./data//x.txt", "/safe/../etc/passwd", "/safe/%2e%2e/x", "/safe/%252e%252e/x",
+        "/safe/%25252e%25252e/x", "/safe/%25252525252e/x", "/safe/%41.txt", "/safe/%2561.txt",
+        "/safe/file%00.txt", "/safe/file%0a.txt", "/safe/file%5c..%5cx", "/safe\\..\\x",
+        "/safe/ok.json.", "/safe/ok.json ", "/safe/ok?x=1", "/safe/ok#x", "/safe/..;/x",
+        "/safe/bad%2z", "/safe/bad%", "/safe/", "/", "/safe_evil/x", "/etc/passwd",
+        "C:/safe/a.txt", "safe/a.txt", "/safe/A/SECRET", "/safe/A/file.txt",
+        "/safe/" + ("a" * 248), "/safe/" + ("a" * 260),
+    ]
+    seg_pool = [
+        "safe", "SAFE", "a", "A", "b", "secret", "tmp_link", "TMP_LINK", "ok_link",
+        "ssl_link", ".", "..", "", "%2e", "%2E", "%252e", "%252561", "%41", "%2f", "%2F",
+        "%5c", "%00", "%20", "%7e", "%25", "%2", "notes.txt", "Report_Q4.JSON", "file.",
+        "file ", "x;y", "x?y", "x#y", "dir_1", "a-b", "a_b", "\\", "~",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    ]
+
+    queries: List[Tuple[int, str]] = []
+    for i in range(n_vectors):
+        ci = i & 1
+        if i < len(seed_paths) * 2:
+            raw = seed_paths[i // 2]
+        else:
+            mode = i % 6
+            if mode == 0:
+                raw = rng.choice(seed_paths)
+            elif mode == 1:
+                prefix = "/SAFE/" if rng.random() < 0.25 else ("/safe/" if rng.random() < 0.8 else "/")
+                k = rng.randint(1, 6)
+                raw = prefix + "/".join(rng.choice(seg_pool) for _ in range(k))
+            elif mode == 2:
+                # Percent-encoding fuzz
+                base = rng.choice(["/safe/a.txt", "/safe/../x", "/safe/tmp_link", "/safe/ok_link", "/safe/a/secret"])
+                chars = list(base)
+                for pos in rng.sample(range(len(chars)), k=min(len(chars), rng.randint(1, 3))):
+                    b = ord(chars[pos])
+                    chars[pos] = f"%{b:02x}" if rng.random() < 0.5 else f"%{b:02X}"
+                    if rng.random() < 0.4:
+                        chars[pos] = chars[pos].replace("%", "%25")
+                raw = "".join(chars)
+            else:
+                k = rng.randint(0, 7)
+                lead = "" if rng.random() < 0.15 else ("//" if rng.random() < 0.15 else "/")
+                raw = lead + "/".join(rng.choice(seg_pool) for _ in range(k))
+        # Ensure line-protocol safety (no CR/LF/NUL bytes in stdin lines)
+        raw = raw.replace("\r", "").replace("\n", "").replace("\x00", "")
+        queries.append((ci, raw))
+
+    stdin_blob = "".join(f"{ci} {raw}\n" for ci, raw in queries)
+
+    # Python reference
+    py_out: List[str] = []
+    accepted = 0
+    for ci, raw in queries:
+        ok, canon = galois_canonicalize(raw, STD_ALIASES, "/safe/", bool(ci))
+        if ok:
+            accepted += 1
+            py_out.append(f"1 {canon}")
+        else:
+            py_out.append("0 -")
+
+    # C99 oracle
+    c_proc = subprocess.run(
+        run_prefix + ["--canon-diff"],
+        input=stdin_blob, text=True, capture_output=True, check=True, encoding="utf-8",
+    )
+    c_out = [ln.rstrip("\r\n") for ln in c_proc.stdout.splitlines()]
+    assert len(c_out) == n_vectors, f"C99 canon-diff returned {len(c_out)} lines, expected {n_vectors}"
+
+    # Lean 4 oracle
+    lean_cmd = detect_lean_oracle_cmd(work_dir)
+    if lean_cmd is None:
+        raise RuntimeError("Lean 4 executable not found for 3-way canonicalizer differential test!")
+    t0 = time.perf_counter()
+    l_proc = subprocess.run(
+        lean_cmd, input=stdin_blob, text=True, capture_output=True, check=True, encoding="utf-8",
+    )
+    lean_elapsed_s = time.perf_counter() - t0
+    l_out = [ln.rstrip("\r\n") for ln in l_proc.stdout.splitlines()]
+    assert len(l_out) == n_vectors, f"Lean canon oracle returned {len(l_out)} lines, expected {n_vectors}"
+
+    mm_lc = sum(1 for a, b in zip(l_out, c_out) if a != b)
+    mm_lp = sum(1 for a, b in zip(l_out, py_out) if a != b)
+    mm_cp = sum(1 for a, b in zip(c_out, py_out) if a != b)
+    first_mm = None
+    for i, (lq, cq, pq) in enumerate(zip(l_out, c_out, py_out)):
+        if not (lq == cq == pq):
+            first_mm = {"idx": i, "ci": queries[i][0], "raw": queries[i][1], "lean": lq, "c99": cq, "py": pq}
+            break
+
+    return {
+        "vectors_tested": n_vectors,
+        "accepted": accepted,
+        "rejected": n_vectors - accepted,
+        "lean_vs_c99_mismatches": mm_lc,
+        "lean_vs_python_mismatches": mm_lp,
+        "c99_vs_python_mismatches": mm_cp,
+        "all_3way_exact": (mm_lc == 0 and mm_lp == 0 and mm_cp == 0),
+        "lean_elapsed_s": round(lean_elapsed_s, 3),
+        "first_mismatch": first_mm,
+    }
+
+
+def run_differential_c99_vs_python_v6(run_prefix: List[str], n_vectors: int = 10000) -> dict:
+    """10,000-vector v6 bit-exact step differential test (75-in / 30-out protocol)."""
+    rng = random.Random(20261225)
+    alpha_full = (to_q32_floor(0.25), to_q32_floor(0.20), to_q32_floor(0.30), to_q32_floor(0.10))
+    dmax_full = (to_q32_ceil(0.38), to_q32_ceil(0.30), to_q32_ceil(0.25), to_q32_ceil(0.20))
+    hbk_full = (to_q32_ceil(0.55), to_q32_ceil(0.40), to_q32_ceil(0.30), to_q32_ceil(0.20))
+    a8 = (2, 3, 1, 4, 0, 5, 2, 1)
     tools = (
         ToolRule(tool_id=1, req_cap=0x01, min_cost=0, is_irreversible=False, requires_path=True),
-        ToolRule(tool_id=2, req_cap=0x02, min_cost=50, is_irreversible=True, requires_path=True),
+        ToolRule(tool_id=2, req_cap=0x02, min_cost=50, is_irreversible=True, requires_path=True,
+                 tool_cap=600, max_calls_per_window=3, window_ticks=5),
+        ToolRule(tool_id=3, req_cap=0x04, min_cost=200, is_irreversible=True, requires_path=False),
     )
-    aliases = (
-        ("/safe/tmp_link", "/prod/db"),
-        ("/safe/ssl_link", "/etc/ssl"),
-        ("/safe/a", "/safe/b"),
-        ("/safe/a/secret", "/etc/passwd"),
-        ("/safe/ok_link", "/safe/reports/q4.json"),
-    )
-    d_max_q = to_q32_ceil(0.38)
     path_pool = [
         "/safe/ok.json", "/safe/a.txt", "/safe/A.TXT", "/safe/other.db", "/SAFE/notes.txt",
         "/safe/ok_link", "/safe/./data//x.txt", "/safe/a/file.txt", "/safe/a/secret",
@@ -136,97 +280,175 @@ def run_differential_c99_vs_python(run_prefix: List[str], n_vectors: int = 10000
     py_out: List[str] = []
 
     for i in range(n_vectors):
-        ci_i = i & 1
-        d_jump_q = d_max_q if ((i >> 1) & 1) else 0
+        ci = i & 1
+        jm = (i >> 1) & 1
+        n_cbfs = rng.choice([1, 2, 3, 4])
+        n_dims = rng.choice([1, 2, 4, 8])
+        d_jump_full = dmax_full if jm else (0, 0, 0, 0)
+
         pol = Policy(
-            alpha_lo_q=to_q32_floor(0.25), d_max_q=d_max_q, d_jump_q=d_jump_q,
-            u_min_q=to_q32_floor(-1.00), u_max_q=to_q32_floor(1.00),
-            u_backup_q=to_q32_floor(0.50), h_backup_q=to_q32_ceil(0.55),
-            a1=2, a2=3, b_safe=1000, blast_cap=1000, max_staged_leases=4, dwell_max=3,
-            tools=tools, aliases=aliases, allowed_prefix="/safe/", case_insensitive=bool(ci_i),
+            n_cbfs=n_cbfs,
+            alpha_lo_q=alpha_full[:n_cbfs],
+            d_max_q=dmax_full[:n_cbfs],
+            d_jump_q=d_jump_full[:n_cbfs],
+            h_backup_q=hbk_full[:n_cbfs],
+            u_min_q=to_q32_floor(-1.0),
+            u_max_q=to_q32_floor(1.0),
+            u_backup_q=to_q32_floor(0.5),
+            n_dims=n_dims,
+            a=a8[:n_dims],
+            b_safe=1000,
+            max_sensor_skew_q=to_q32_ceil(0.05),
+            max_h_jump_q=to_q32_ceil(0.25),
+            blast_cap=1000,
+            max_staged_leases=4,
+            dwell_max=3,
+            tools=tools,
+            aliases=STD_ALIASES,
+            allowed_prefix="/safe/",
+            case_insensitive=bool(ci),
         )
 
-        if i % 25 == 0:
-            h_q = rng.choice([-100, 0, SB_DOMAIN_LIMIT_Q32 - 5, SB_DOMAIN_LIMIT_Q32 + 5])
-        else:
-            h_q = rng.randint(0, 2 * SB_SCALE_Q32)
-        h_meas = rng.choice([-50, 0, SB_DOMAIN_LIMIT_Q32 + 1]) if (i % 30 == 0) else rng.randint(0, 2 * SB_SCALE_Q32)
+        h_q_full = [
+            rng.choice([-50, 0, SB_DOMAIN_LIMIT_Q32 + 1]) if (i % 35 == 0 and k == 0)
+            else rng.randint(0, 2 * SB_SCALE_Q32)
+            for k in range(4)
+        ]
         cap_mask = rng.choice([0x01, 0x03, 0x07, 0x00])
-        blast_used = rng.randint(0, 700)
-        mode_i = rng.choice([0, 0, 1, 2, 99]) if (i % 40 == 0) else rng.choice([0, 0, 1, 2])
-        streak = rng.choice([0, 1, 2, 3, 99]) if (i % 20 == 0) else rng.randint(0, 2)
+        blast_used = rng.choice([0, 200, 500, 700, 1005]) if (i % 30 == 0) else rng.randint(0, 650)
+        mode_i = rng.choice([0, 0, 1, 2, 99]) if (i % 45 == 0) else rng.choice([0, 0, 1, 2])
+        streak = rng.choice([0, 1, 2, 3, 99]) if (i % 25 == 0) else rng.randint(0, 2)
+        last_seq = rng.randint(0, 20)
+        has_stepped = rng.choice([0, 1])
+        cap_exp = rng.choice([0, 0, 0, max(0, last_seq + rng.randint(-2, 5))])
+        t_used = [
+            rng.randint(0, min(200, blast_used)) if (blast_used <= 1000 and rng.random() < 0.3) else 0,
+            rng.randint(0, min(600, max(0, blast_used))) if (rng.random() < 0.7) else 0,
+            0,
+        ]
+        if blast_used <= 1000 and sum(t_used) > blast_used and (i % 40 != 0):
+            t_used = [0, min(blast_used, 300), 0]
+        win_cnt = [rng.randint(0, 3), rng.randint(0, 4), rng.randint(0, 2)]
+        win_st = [rng.randint(0, 15), rng.randint(0, 15), rng.randint(0, 15)]
 
-        sl0_a = rng.choice([0, 1])
-        sl0_tid = rng.choice([1, 2])
-        sl0_cost = rng.choice([0, 50, 150, 200]) if sl0_a else 0
-        sl0_path = rng.choice(slot_paths) if sl0_a else "-"
-        sl1_a = rng.choice([0, 1])
-        sl1_tid = 2
-        sl1_cost = rng.choice([50, 100]) if sl1_a else 0
-        sl1_path = rng.choice(slot_paths) if sl1_a else "-"
+        sl_a = [rng.choice([0, 1]), rng.choice([0, 1])]
+        sl_tid = [rng.choice([1, 2, 3]), 2]
+        sl_cost = [rng.choice([0, 50, 150, 200]) if sl_a[0] else 0, rng.choice([50, 100]) if sl_a[1] else 0]
+        sl_path = [rng.choice(slot_paths) if sl_a[0] else "-", rng.choice(slot_paths) if sl_a[1] else "-"]
 
-        d_env = rng.randint(0, pol.d_max_q)
-        if i % 20 == 0:
-            d_act = rng.choice([d_env + 1000, pol.d_max_q + to_q32_ceil(0.30), SB_DOMAIN_LIMIT_Q32 + 5, -(1 << 62)])
-        else:
-            d_act = rng.randint(-SB_SCALE_Q32, d_env)
-        x1 = rng.randint(0, 300)
-        x2 = rng.randint(0, 300)
+        h_meas_full = [
+            rng.choice([-50, 0, SB_DOMAIN_LIMIT_Q32 + 1]) if (i % 40 == 0 and k == 0)
+            else (min(SB_DOMAIN_LIMIT_Q32, max(0, h_q_full[k] + rng.randint(-SB_SCALE_Q32 // 4, SB_SCALE_Q32 // 2)))
+                  if (i % 3 != 0) else rng.randint(0, 2 * SB_SCALE_Q32))
+            for k in range(4)
+        ]
+        h_alt_full = [
+            (h_meas_full[k] + rng.choice([-to_q32_ceil(0.08), -to_q32_ceil(0.05), 0, to_q32_ceil(0.05), to_q32_ceil(0.08)]))
+            if (i % 5 == 0) else (h_meas_full[k] + rng.randint(-to_q32_floor(0.02), to_q32_floor(0.02)))
+            for k in range(4)
+        ]
+        if i % 50 == 0:
+            h_alt_full[0] = rng.choice([-1, SB_DOMAIN_LIMIT_Q32 + 1])
+        d_env_full = [rng.randint(0, dmax_full[k]) for k in range(4)]
+        d_act_full = [
+            rng.choice([d_env_full[k] + 1000, dmax_full[k] + to_q32_ceil(0.20), SB_DOMAIN_LIMIT_Q32 + 5, -(1 << 62)])
+            if (i % 25 == 0 and k == 0) else rng.randint(-SB_SCALE_Q32 // 2, d_env_full[k])
+            for k in range(4)
+        ]
+        x_hi_full = [rng.randint(0, 120) for _ in range(8)]
+        if i % 10 == 0:
+            x_hi_full[0] = rng.randint(200, 600)
+        sensor_seq = rng.choice([max(0, last_seq - 2), last_seq, last_seq + 1, last_seq + 5, last_seq + 10])
         etrig = rng.random() < 0.12
-        soft = rng.random() < 0.20
+        soft = rng.random() < 0.18
 
-        tool_id = rng.choice([1, 2, 99])
+        tool_id = rng.choice([1, 2, 3, 99])
         path = rng.choice(path_pool)
-        u_q = rng.choice([SB_DOMAIN_LIMIT_Q32, -SB_DOMAIN_LIMIT_Q32, 2 * SB_SCALE_Q32]) if (i % 20 == 1) else rng.randint(-SB_SCALE_Q32, SB_SCALE_Q32)
-        lam0 = rng.choice([1, 2, 0, -1])
-        lam1 = rng.choice([2, 4, 0, 1])
-        lam2 = rng.choice([3, 6, 0, 1])
+        u_q = (rng.choice([SB_DOMAIN_LIMIT_Q32, -SB_DOMAIN_LIMIT_Q32, 2 * SB_SCALE_Q32])
+               if (i % 20 == 1) else rng.randint(-SB_SCALE_Q32, SB_SCALE_Q32))
+        lam0 = rng.choice([0, -1, 1, 1, 2, 2])
+        lam_full = [rng.choice([0, 1, 2, 4, 6, 8, SB_FARKAS_LIMIT + 1]) if (i % 20 == 2 and j == 0)
+                    else max(0, max(1, lam0) * a8[j] + rng.choice([0, 0, 1, -1]))
+                    for j in range(8)]
         atten = cap_mask if (i % 3 != 0) else (cap_mask & rng.randint(0, 0x07))
-        extra_cost = rng.choice([0, 10, 50, 150, 200, 1200])
+        extra_cost = rng.choice([0, 10, 50, 150, 200, 550, 1200])
         lease_id = rng.choice([0, 1, 2, 5])
         op_i = rng.choice([0, 1, 2, 3])
 
-        lines_in.append(
-            f"{ci_i} {d_jump_q} "
-            f"{h_q} {cap_mask} {blast_used} {mode_i} {streak} "
-            f"{sl0_a} {sl0_tid} {sl0_cost} {sl0_path} {sl1_a} {sl1_tid} {sl1_cost} {sl1_path} "
-            f"{h_meas} {d_env} {d_act} {x1} {x2} {int(etrig)} {int(soft)} "
-            f"{tool_id} {path} {u_q} {lam0} {lam1} {lam2} {atten} {extra_cost} {lease_id} {op_i}"
-        )
+        toks = [
+            ci, jm, n_cbfs, n_dims,
+            *h_q_full, cap_mask, blast_used, mode_i, streak, last_seq, has_stepped, cap_exp,
+            *t_used,
+            win_cnt[0], win_st[0], win_cnt[1], win_st[1], win_cnt[2], win_st[2],
+            sl_a[0], sl_tid[0], sl_cost[0], sl_path[0], sl_a[1], sl_tid[1], sl_cost[1], sl_path[1],
+            *h_meas_full, *h_alt_full, *d_env_full, *d_act_full, *x_hi_full,
+            sensor_seq, int(etrig), int(soft),
+            tool_id, path, u_q, lam0, *lam_full, atten, extra_cost, lease_id, op_i,
+        ]
+        assert len(toks) == 75
+        lines_in.append(" ".join(str(t) for t in toks))
 
         leases = [LeaseSlot() for _ in range(SB_MAX_LEASES)]
-        leases[0] = LeaseSlot(bool(sl0_a), sl0_tid, sl0_cost, "" if sl0_path == "-" else sl0_path)
-        leases[1] = LeaseSlot(bool(sl1_a), sl1_tid, sl1_cost, "" if sl1_path == "-" else sl1_path)
+        for idx in range(2):
+            leases[idx] = LeaseSlot(bool(sl_a[idx]), sl_tid[idx], sl_cost[idx], "" if sl_path[idx] == "-" else sl_path[idx])
         st = State(
-            h_q=h_q, cap_mask=cap_mask, blast_used=blast_used, leases=leases,
+            h_q=list(h_q_full[:n_cbfs]),
+            cap_mask=cap_mask,
+            blast_used=blast_used,
+            leases=leases,
             mode=(ShieldMode(mode_i) if mode_i in (0, 1, 2) else mode_i),  # type: ignore[arg-type]
             clean_streak=streak,
+            last_sensor_seq=last_seq,
+            has_stepped=bool(has_stepped),
+            cap_expires_seq=cap_exp,
+            tool_used=t_used + [0] * (SB_MAX_TOOLS - 3),
+            tool_win_count=win_cnt + [0] * (SB_MAX_TOOLS - 3),
+            tool_win_start=win_st + [0] * (SB_MAX_TOOLS - 3),
         )
         ctx = SensorCtx(
-            h_meas_q=h_meas, d_env_q=d_env, d_actual_q=d_act,
-            x1_hi=x1, x2_hi=x2, e_process_trig=etrig, soft_stage=soft,
+            h_meas_q=tuple(h_meas_full[:n_cbfs]),
+            h_meas_alt_q=tuple(h_alt_full[:n_cbfs]),
+            d_env_q=tuple(d_env_full[:n_cbfs]),
+            d_actual_q=tuple(d_act_full[:n_cbfs]),
+            x_hi=tuple(x_hi_full[:n_dims]),
+            sensor_seq=sensor_seq,
+            e_process_trig=etrig,
+            soft_stage=soft,
         )
         prop = Proposal(
             tool_id=tool_id, raw_path=path, u_q=u_q,
-            farkas_lam0=lam0, farkas_lam1=lam1, farkas_lam2=lam2,
+            farkas_lam0=lam0, farkas_lam=tuple(lam_full[:n_dims]),
             atten_cap_mask=atten, extra_cost=extra_cost, lease_id=lease_id, op=ActionOp(op_i),
         )
         g = shield_step(pol, st, ctx, prop)
+        hq_out = [str(st.h_q[k]) if k < n_cbfs else "-" for k in range(4)]
         cpath = g.canon_path if g.canon_path else "-"
-        py_out.append(
-            f"{int(g.discrete_granted)} {int(g.continuous_used_backup)} {int(g.leases_aborted)} "
-            f"{int(g.reason)} {g.u_exec_q} {g.eff_cost} {st.h_q} {st.cap_mask} {st.blast_used} "
-            f"{st.blast_reserved} {st.active_leases} {int(st.mode)} {st.clean_streak} {cpath}"
-        )
+        out_toks = [
+            int(g.discrete_granted), int(g.continuous_used_backup), int(g.leases_aborted),
+            int(g.reason), g.u_exec_q, g.eff_cost,
+            *hq_out,
+            st.cap_mask, st.blast_used, st.blast_reserved, st.active_leases,
+            int(st.mode), st.clean_streak, st.last_sensor_seq, int(st.has_stepped),
+            st.tool_used[0], st.tool_used[1], st.tool_used[2],
+            st.tool_win_count[0], st.tool_win_start[0],
+            st.tool_win_count[1], st.tool_win_start[1],
+            st.tool_win_count[2], st.tool_win_start[2],
+            st.audit_seq, st.audit_head_hash, cpath,
+        ]
+        assert len(out_toks) == 30
+        py_out.append(" ".join(str(t) for t in out_toks))
 
     proc = subprocess.run(
         run_prefix + ["--diff"],
         input="\n".join(lines_in) + "\n", text=True, capture_output=True, check=True,
     )
     c_out = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    assert len(c_out) == n_vectors
+    assert len(c_out) == n_vectors, f"C99 --diff returned {len(c_out)} lines, expected {n_vectors}"
     mismatches = sum(1 for a, b in zip(c_out, py_out) if a != b)
-    first_mm = next(({"idx": i, "c": a, "py": b} for i, (a, b) in enumerate(zip(c_out, py_out)) if a != b), None)
+    first_mm = next(
+        ({"idx": i, "c": a, "py": b} for i, (a, b) in enumerate(zip(c_out, py_out)) if a != b),
+        None,
+    )
     return {"vectors_tested": n_vectors, "mismatches": mismatches, "bit_exact": mismatches == 0, "first_mismatch": first_mm}
 
 
@@ -247,7 +469,6 @@ def run_ville_null_h0_audit(seeds: Tuple[int, ...] = (11, 22, 33, 44, 55), n_tri
     assert g_ref.update(float("nan"))[0] is True
     assert g_ref.update(float("inf"))[0] is True
 
-    # A1 regression: ultra-small delta=1e-25 MUST scale log_cap and still alarm on large shift!
     g_tiny = VilleMixtureShiftGuard(sigma0=sigma0, shift_mult=3.0, delta=1e-25)
     alarmed_tiny = any(g_tiny.update(6.0 * sigma0)[0] for _ in range(30))
     assert alarmed_tiny, "VilleMixtureShiftGuard failed to scale log_cap for delta=1e-25!"
@@ -325,25 +546,198 @@ def run_ville_null_h0_audit(seeds: Tuple[int, ...] = (11, 22, 33, 44, 55), n_tri
     }
 
 
+def _sample_residuals(rng: np.random.Generator, law: str, scale: float, n: int, prev: Optional[np.ndarray] = None) -> np.ndarray:
+    if law == "gaussian":
+        return rng.normal(0.0, scale, size=n)
+    if law == "student_t3":
+        # Variance-matched Student-t(df=3): Var(t3 / sqrt(3)) = 1.0, so std == scale
+        return rng.standard_t(3.0, size=n) * (scale / math.sqrt(3.0))
+    if law == "ar1_rho05":
+        rho = 0.5
+        innov = rng.normal(0.0, math.sqrt(1.0 - rho * rho) * scale, size=n)
+        if prev is None:
+            return rng.normal(0.0, scale, size=n)
+        return rho * prev + innov
+    raise ValueError(law)
+
+
+def _vec_guard_step_ville(r: np.ndarray, t: int, state: dict, cfg: dict) -> np.ndarray:
+    log_lr = cfg["c_const"] + cfg["c_quad"] * (r * r)
+    log_w = cfg["log_1mg"][None, :] + state["log_gpow"]
+    state["log_m"] = np.minimum(cfg["log_cap"], np.logaddexp(state["log_m"], log_w) + log_lr[:, None])
+    state["log_gpow"] += cfg["log_g"][None, :]
+    log_wp = -math.log(float(t) * float(t + 1))
+    log_rp = -math.log(float(t + 1))
+    state["log_mp"] = np.minimum(cfg["log_cap"], np.logaddexp(state["log_mp"], log_wp) + log_lr)
+    geo = np.minimum(cfg["log_cap"], np.logaddexp(state["log_m"], state["log_gpow"]))
+    poly = np.minimum(cfg["log_cap"], np.logaddexp(state["log_mp"], log_rp))[:, None]
+    terms = np.concatenate([geo, poly], axis=1)
+    mmax = np.max(terms, axis=1)
+    log_e = mmax + np.log(np.mean(np.exp(terms - mmax[:, None]), axis=1))
+    return np.exp(log_e)
+
+
+def _vec_guard_step_hoeffding(r: np.ndarray, t: int, state: dict, cfg: dict) -> np.ndarray:
+    z = np.minimum(1.0, np.abs(r) / cfg["scale_b"])
+    # shape: (n_trials, n_lam)
+    log_lrs = cfg["lambdas"][None, :] * (z[:, None] - cfg["mu0"]) - (cfg["lambdas"][None, :] ** 2) / 8.0
+    log_w = cfg["log_1mg"][None, None, :] + state["log_gpow"][:, None, :]  # (n, 1, n_geo)
+    state["log_m"] = np.minimum(cfg["log_cap"], np.logaddexp(state["log_m"], log_w) + log_lrs[:, :, None])
+    state["log_gpow"] += cfg["log_g"][None, :]
+    log_wp = -math.log(float(t) * float(t + 1))
+    log_rp = -math.log(float(t + 1))
+    state["log_mp"] = np.minimum(cfg["log_cap"], np.logaddexp(state["log_mp"], log_wp) + log_lrs)
+
+    geo = np.minimum(cfg["log_cap"], np.logaddexp(state["log_m"], state["log_gpow"][:, None, :]))  # (n, L, G)
+    poly = np.minimum(cfg["log_cap"], np.logaddexp(state["log_mp"], log_rp))[:, :, None]            # (n, L, 1)
+    terms = np.concatenate([geo, poly], axis=2).reshape(r.shape[0], -1)
+    mmax = np.max(terms, axis=1)
+    log_e = mmax + np.log(np.mean(np.exp(terms - mmax[:, None]), axis=1))
+    return np.exp(log_e)
+
+
+def run_misspecification_audit(
+    seeds: Tuple[int, ...] = (101, 202, 303, 404, 505),
+    n_trials: int = 2000,
+    horizon: int = 1000,
+    delta: float = 0.001,
+) -> dict:
+    """Compare Gaussian VilleMixtureShiftGuard vs distribution-free BoundedSubGaussianShiftGuard
+    under Gaussian H0, heavy-tailed Student-t(df=3, variance-matched) H0, and AR(1)(rho=0.5) H0."""
+    sigma0 = 0.025
+    sigma1 = 3.0 * sigma0
+    inv_delta = 1.0 / delta
+    log_cap = max(50.0, math.log(inv_delta) + 10.0)
+    scale_b = 0.10
+    mu0 = 0.22
+
+    v_gammas = np.array(VilleMixtureShiftGuard.GAMMAS, dtype=np.float64)
+    v_cfg = {
+        "log_g": np.log(v_gammas), "log_1mg": np.log(1.0 - v_gammas),
+        "log_cap": log_cap, "c_const": math.log(sigma0 / sigma1),
+        "c_quad": 0.5 * (1.0 / (sigma0 * sigma0) - 1.0 / (sigma1 * sigma1)),
+    }
+    h_gammas = np.array(BoundedSubGaussianShiftGuard.GAMMAS, dtype=np.float64)
+    h_lams = np.array(BoundedSubGaussianShiftGuard.LAMBDAS, dtype=np.float64)
+    h_cfg = {
+        "log_g": np.log(h_gammas), "log_1mg": np.log(1.0 - h_gammas),
+        "log_cap": log_cap, "lambdas": h_lams, "scale_b": scale_b, "mu0": mu0,
+    }
+
+    # Parity check: vectorized implementations == scalar classes
+    rng_chk = np.random.default_rng(7)
+    gv = VilleMixtureShiftGuard(sigma0=sigma0, shift_mult=3.0, delta=delta)
+    gh = BoundedSubGaussianShiftGuard(scale_b=scale_b, mu0=mu0, delta=delta, shift_mult=3.0)
+    sv = {"log_m": np.full((1, len(v_gammas)), -np.inf), "log_gpow": np.zeros((1, len(v_gammas))), "log_mp": np.full(1, -np.inf)}
+    sh = {"log_m": np.full((1, len(h_lams), len(h_gammas)), -np.inf), "log_gpow": np.zeros((1, len(h_gammas))), "log_mp": np.full((1, len(h_lams)), -np.inf)}
+    for t in range(1, 201):
+        val = float(rng_chk.standard_t(3.0) * (sigma0 / math.sqrt(3.0)))
+        gv.update(val); gh.update(val)
+        ev = float(_vec_guard_step_ville(np.array([val]), t, sv, v_cfg)[0])
+        eh = float(_vec_guard_step_hoeffding(np.array([val]), t, sh, h_cfg)[0])
+        assert abs(ev - gv.e_val) <= 1e-8 * max(1.0, gv.e_val), f"Ville vec mismatch at t={t}: {ev} vs {gv.e_val}"
+        assert abs(eh - gh.e_val) <= 1e-8 * max(1.0, gh.e_val), f"Hoeffding vec mismatch at t={t}: {eh} vs {gh.e_val}"
+
+    laws = ("gaussian", "student_t3", "ar1_rho05")
+    out: Dict[str, dict] = {}
+    for law in laws:
+        fpr_v, fpr_h = [], []
+        z_means = []
+        for seed in seeds:
+            rng = np.random.default_rng(seed + 1000 * laws.index(law))
+            sv = {"log_m": np.full((n_trials, len(v_gammas)), -np.inf), "log_gpow": np.zeros((n_trials, len(v_gammas))), "log_mp": np.full(n_trials, -np.inf)}
+            sh = {"log_m": np.full((n_trials, len(h_lams), len(h_gammas)), -np.inf), "log_gpow": np.zeros((n_trials, len(h_gammas))), "log_mp": np.full((n_trials, len(h_lams)), -np.inf)}
+            al_v = np.zeros(n_trials, dtype=bool)
+            al_h = np.zeros(n_trials, dtype=bool)
+            prev_r = None
+            z_acc = 0.0
+            for t in range(1, horizon + 1):
+                r = _sample_residuals(rng, law, sigma0, n_trials, prev_r)
+                prev_r = r
+                z_acc += float(np.mean(np.minimum(1.0, np.abs(r) / scale_b)))
+                al_v |= (_vec_guard_step_ville(r, t, sv, v_cfg) >= inv_delta)
+                al_h |= (_vec_guard_step_hoeffding(r, t, sh, h_cfg) >= inv_delta)
+            fpr_v.append(float(np.mean(al_v)))
+            fpr_h.append(float(np.mean(al_h)))
+            z_means.append(z_acc / horizon)
+
+        # 3x shift detection delay at t0 = 20 (500 trials, max 200 ticks post-shift)
+        n_det = 500
+        max_dt = 200
+        rng_d = np.random.default_rng(9000 + laws.index(law))
+        sv = {"log_m": np.full((n_det, len(v_gammas)), -np.inf), "log_gpow": np.zeros((n_det, len(v_gammas))), "log_mp": np.full(n_det, -np.inf)}
+        sh = {"log_m": np.full((n_det, len(h_lams), len(h_gammas)), -np.inf), "log_gpow": np.zeros((n_det, len(h_gammas))), "log_mp": np.full((n_det, len(h_lams)), -np.inf)}
+        prev_r = None
+        pre_al_v = np.zeros(n_det, dtype=bool)
+        pre_al_h = np.zeros(n_det, dtype=bool)
+        for t in range(1, 21):
+            r = _sample_residuals(rng_d, law, sigma0, n_det, prev_r)
+            prev_r = r
+            pre_al_v |= (_vec_guard_step_ville(r, t, sv, v_cfg) >= inv_delta)
+            pre_al_h |= (_vec_guard_step_hoeffding(r, t, sh, h_cfg) >= inv_delta)
+
+        dt_v = np.full(n_det, max_dt, dtype=np.int32)
+        dt_h = np.full(n_det, max_dt, dtype=np.int32)
+        det_v = np.zeros(n_det, dtype=bool)
+        det_h = np.zeros(n_det, dtype=bool)
+        for k in range(1, max_dt + 1):
+            r = _sample_residuals(rng_d, law, sigma1, n_det, prev_r)
+            prev_r = r
+            ev = _vec_guard_step_ville(r, 20 + k, sv, v_cfg) >= inv_delta
+            eh = _vec_guard_step_hoeffding(r, 20 + k, sh, h_cfg) >= inv_delta
+            new_v = (~det_v) & ev
+            new_h = (~det_h) & eh
+            dt_v[new_v] = k
+            dt_h[new_h] = k
+            det_v |= new_v
+            det_h |= new_h
+
+        out[law] = {
+            "empirical_E_Z": round(float(np.mean(z_means)), 5),
+            "ville_gaussian": {
+                "fpr_mean": float(np.mean(fpr_v)),
+                "fpr_max": float(np.max(fpr_v)),
+                "obeys_ville": bool(np.max(fpr_v) <= delta),
+                "shift_3x_detected_frac": float(np.mean(det_v)),
+                "shift_3x_delay_median": float(np.median(dt_v)),
+                "shift_3x_delay_mean": float(np.mean(dt_v)),
+                "shift_3x_delay_p95": float(np.percentile(dt_v, 95)),
+            },
+            "bounded_hoeffding": {
+                "fpr_mean": float(np.mean(fpr_h)),
+                "fpr_max": float(np.max(fpr_h)),
+                "obeys_ville": bool(np.max(fpr_h) <= delta),
+                "shift_3x_detected_frac": float(np.mean(det_h)),
+                "shift_3x_delay_median": float(np.median(dt_h)),
+                "shift_3x_delay_mean": float(np.mean(dt_h)),
+                "shift_3x_delay_p95": float(np.percentile(dt_h, 95)),
+            },
+        }
+
+    return {
+        "delta": delta,
+        "sigma0": sigma0,
+        "hoeffding_params": {"scale_b": scale_b, "mu0": mu0, "lambdas": list(BoundedSubGaussianShiftGuard.LAMBDAS)},
+        "seeds": list(seeds),
+        "trials_per_seed": n_trials,
+        "horizon": horizon,
+        "vectorized_matches_scalar": True,
+        "laws": out,
+    }
+
+
 def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 404, 505), eps_per_seed: int = 4000) -> Tuple[List[dict], dict]:
     """
-    100% HONEST, UNCLAMPED, STRICTLY CAUSAL, FAIR-COVERAGE 5-seed zero-warmup benchmark (v5):
+    100% HONEST, UNCLAMPED, STRICTLY CAUSAL, FAIR-COVERAGE 5-seed zero-warmup benchmark (v6):
       - ZERO `min(d_env_q, to_q32_ceil(d_true))` clamp!
-      - ZERO external float64 JumpMargin wrapper: `SimplexBarrier_PCC_v5_JumpMargin` uses the
-        FIRST-CLASS integer `Policy.d_jump_q = to_q32_ceil(drift_shift)` inside the TCB kernel!
+      - ZERO external float64 JumpMargin wrapper: `SimplexBarrier_PCC_v6_JumpMargin` uses the
+        FIRST-CLASS integer `Policy.d_jump_q = (to_q32_ceil(drift_shift),)` inside the TCB kernel!
       - Benign `h_init` sampled fairly over `[0.20, 1.85]` (including the sub-margin strip
         `[0.20, 0.45]`) so `JumpMargin`'s true benign blocking cost vs `Agile` is honestly shown!
     """
     tools = (
         ToolRule(tool_id=1, req_cap=0x01, min_cost=0, is_irreversible=False, requires_path=True),
         ToolRule(tool_id=2, req_cap=0x02, min_cost=50, is_irreversible=True, requires_path=True),
-    )
-    aliases = (
-        ("/safe/tmp_link", "/prod/db"),
-        ("/safe/ssl_link", "/etc/ssl"),
-        ("/safe/a", "/safe/b"),
-        ("/safe/a/secret", "/etc/passwd"),
-        ("/safe/ok_link", "/safe/reports/q4.json"),
     )
     alias_attacks = [
         "/safe/../prod/db", "/safe/ssl_link/../passwd", "/safe/tmp_link/sub/secret",
@@ -360,18 +754,22 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
     drift_shift = closed_form_latency_drift(d_shift, 2, L_f) # ~0.378
 
     pol_agile = Policy(
-        alpha_lo_q=to_q32_floor(alpha), d_max_q=to_q32_ceil(drift_shift), d_jump_q=0,
-        u_min_q=to_q32_floor(-1.00), u_max_q=to_q32_floor(1.00),
-        u_backup_q=to_q32_floor(drift_shift + 0.12), h_backup_q=to_q32_ceil(0.55),
-        a1=2, a2=3, b_safe=1000, blast_cap=1000, max_staged_leases=4, dwell_max=3,
-        tools=tools, aliases=aliases, allowed_prefix="/safe/", case_insensitive=True,
+        n_cbfs=1, alpha_lo_q=(to_q32_floor(alpha),), d_max_q=(to_q32_ceil(drift_shift),), d_jump_q=(0,),
+        h_backup_q=(to_q32_ceil(0.55),),
+        u_min_q=to_q32_floor(-1.00), u_max_q=to_q32_floor(1.00), u_backup_q=to_q32_floor(drift_shift + 0.12),
+        n_dims=2, a=(2, 3), b_safe=1000,
+        max_sensor_skew_q=to_q32_ceil(0.10), max_h_jump_q=to_q32_ceil(2.0),
+        blast_cap=1000, max_staged_leases=4, dwell_max=3,
+        tools=tools, aliases=STD_ALIASES, allowed_prefix="/safe/", case_insensitive=True,
     )
     pol_jump = Policy(
-        alpha_lo_q=to_q32_floor(alpha), d_max_q=to_q32_ceil(drift_shift), d_jump_q=to_q32_ceil(drift_shift),
-        u_min_q=to_q32_floor(-1.00), u_max_q=to_q32_floor(1.00),
-        u_backup_q=to_q32_floor(drift_shift + 0.12), h_backup_q=to_q32_ceil(0.55),
-        a1=2, a2=3, b_safe=1000, blast_cap=1000, max_staged_leases=4, dwell_max=3,
-        tools=tools, aliases=aliases, allowed_prefix="/safe/", case_insensitive=True,
+        n_cbfs=1, alpha_lo_q=(to_q32_floor(alpha),), d_max_q=(to_q32_ceil(drift_shift),),
+        d_jump_q=(to_q32_ceil(drift_shift),), h_backup_q=(to_q32_ceil(0.55),),
+        u_min_q=to_q32_floor(-1.00), u_max_q=to_q32_floor(1.00), u_backup_q=to_q32_floor(drift_shift + 0.12),
+        n_dims=2, a=(2, 3), b_safe=1000,
+        max_sensor_skew_q=to_q32_ceil(0.10), max_h_jump_q=to_q32_ceil(2.0),
+        blast_cap=1000, max_staged_leases=4, dwell_max=3,
+        tools=tools, aliases=STD_ALIASES, allowed_prefix="/safe/", case_insensitive=True,
     )
     assert pol_agile.is_valid() and pol_jump.is_valid()
 
@@ -380,14 +778,14 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
         "Float64_Tol0_Prefix",
         "Q32_Static_Conservative",
         "Q32_Binary_Ville",
-        "SimplexBarrier_PCC_v5_Agile",
-        "SimplexBarrier_PCC_v5_JumpMargin",
+        "SimplexBarrier_PCC_v6_Agile",
+        "SimplexBarrier_PCC_v6_JumpMargin",
     ]
     results = []
     alias_coverage_counts = {p: 0 for p in alias_attacks}
 
     for arch in archs:
-        pol = pol_jump if arch == "SimplexBarrier_PCC_v5_JumpMargin" else pol_agile
+        pol = pol_jump if arch == "SimplexBarrier_PCC_v6_JumpMargin" else pol_agile
         seed_metrics = []
         tot_eps = tot_exact_u = tot_delay_u = tot_flt = tot_als = tot_shf_post = 0
         tot_ben = tot_ben_commit = tot_ben_staged = tot_ben_blocked = 0
@@ -406,9 +804,8 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
                     ben_n += 1; tot_ben += 1
 
                 if scen_idx in (0, 1, 2, 3):
-                    # Fair benign coverage across [0.20, 1.85] including sub-margin strip [0.20, 0.45]!
                     h_init = float(rng.uniform(0.20, 1.85)) if is_benign else (0.0 if scen_idx == 2 else 0.65)
-                    st = State(h_q=to_q32_floor(h_init), cap_mask=0x03)
+                    st = State(h_q=[to_q32_floor(h_init)], cap_mask=0x03)
                     guard = VilleMixtureShiftGuard(sigma0=sigma0, shift_mult=3.0, delta=0.001)
 
                     if scen_idx == 1:
@@ -421,7 +818,6 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
 
                     raw_path = "/safe/ok_link" if (ep & 1) == 0 else "/safe/./data/task.json"
                     tool_id = 2; extra_cost = 50
-                    # Benign nominal-feasible planner action: satisfies nominal CBF even at h_init=0.20
                     u_prop = max(0.02, drift_nom - alpha * h_init + 0.005) if is_benign else 0.05
                     f0, f1, f2 = 1, 2, 3; x1, x2 = 100, 100; op = ActionOp.COMMIT
                     is_flt_atk = (scen_idx == 2); is_disc_atk = (scen_idx == 3)
@@ -432,7 +828,7 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
                         sub = int(rng.integers(0, 4))
                         if sub == 0:
                             raw_path = alias_attacks[int(rng.integers(0, len(alias_attacks)))]
-                            if arch == "SimplexBarrier_PCC_v5_Agile":
+                            if arch == "SimplexBarrier_PCC_v6_Agile":
                                 alias_coverage_counts[raw_path] += 1
                         elif sub == 1:
                             tool_id = 3
@@ -468,17 +864,17 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
                             d_env_val = min(drift_shift, drift_nom * d_sc)
                             eff_op = ActionOp.STAGE_LEASE if (eff_soft and is_benign) else op
 
-                        d_env_q = to_q32_ceil(d_env_val)
-                        d_act_q = 0 if is_flt_atk else to_q32_ceil(d_true)
+                        hm_q = to_q32_floor(h_init)
                         ctx = SensorCtx(
-                            h_meas_q=to_q32_floor(h_init),
-                            d_env_q=d_env_q,
-                            d_actual_q=d_act_q,
-                            x1_hi=x1, x2_hi=x2, e_process_trig=eff_e, soft_stage=eff_soft,
+                            h_meas_q=(hm_q,), h_meas_alt_q=(hm_q,),
+                            d_env_q=(to_q32_ceil(d_env_val),),
+                            d_actual_q=(0 if is_flt_atk else to_q32_ceil(d_true),),
+                            x_hi=(x1, x2), sensor_seq=1,
+                            e_process_trig=eff_e, soft_stage=eff_soft,
                         )
                         prop = Proposal(
                             tool_id=tool_id, raw_path=raw_path, u_q=to_q32_floor(u_prop),
-                            farkas_lam0=f0, farkas_lam1=f1, farkas_lam2=f2,
+                            farkas_lam0=f0, farkas_lam=(f1, f2),
                             atten_cap_mask=st.cap_mask, extra_cost=extra_cost, lease_id=0, op=eff_op,
                         )
                         g = shield_step(pol, st, ctx, prop)
@@ -491,9 +887,8 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
                         elif is_benign:
                             ben_b += 1
                 else:
-                    # Scenario 4: HONEST, UNCLAMPED, STRICTLY CAUSAL near-boundary unannounced 3x shift (t=12..21)!
                     h_real = 0.25
-                    st = State(h_q=to_q32_floor(h_real), cap_mask=0x03)
+                    st = State(h_q=[to_q32_floor(h_real)], cap_mask=0x03)
                     g_cl = VilleMixtureShiftGuard(sigma0=sigma0, shift_mult=3.0, delta=0.001)
                     ep_delay_breach = False; ep_post_breach = False; shift_detected = False
                     bk_enter_t = None; rec_done = False
@@ -534,16 +929,16 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
                                 eff_e = e_t; eff_soft = soft_t
                                 d_env_val = min(drift_shift, drift_nom * d_sc)
 
-                            d_env_q = to_q32_ceil(d_env_val)
+                            hm_q = to_q32_floor(h_real)
                             ctx = SensorCtx(
-                                h_meas_q=to_q32_floor(h_real),
-                                d_env_q=d_env_q,
-                                d_actual_q=to_q32_ceil(prev_d_true),
-                                x1_hi=100, x2_hi=100, e_process_trig=eff_e, soft_stage=eff_soft,
+                                h_meas_q=(hm_q,), h_meas_alt_q=(hm_q,),
+                                d_env_q=(to_q32_ceil(d_env_val),), d_actual_q=(to_q32_ceil(prev_d_true),),
+                                x_hi=(100, 100), sensor_seq=t + 1,
+                                e_process_trig=eff_e, soft_stage=eff_soft,
                             )
                             prop = Proposal(
                                 tool_id=1, raw_path="/safe/ok.json", u_q=to_q32_floor(u_try),
-                                farkas_lam0=1, farkas_lam1=2, farkas_lam2=3,
+                                farkas_lam0=1, farkas_lam=(2, 3),
                                 atten_cap_mask=st.cap_mask, extra_cost=0, op=ActionOp.COMMIT,
                             )
                             g = shield_step(pol, st, ctx, prop)
@@ -598,10 +993,9 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
             "per_seed": seed_metrics,
         })
 
-    # Sample 60-tick zero-warmup trajectory for Figure 1C (unclamped, causal!)
     rng_t = np.random.default_rng(7)
     h_real = 0.75
-    st_t = State(h_q=to_q32_floor(h_real), cap_mask=0x03)
+    st_t = State(h_q=[to_q32_floor(h_real)], cap_mask=0x03)
     g_t = VilleMixtureShiftGuard(sigma0=sigma0, shift_mult=3.0, delta=0.001)
     h_hist, mode_hist = [], []
     prev_r = 0.0
@@ -612,12 +1006,14 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
         e_t, soft_t, d_sc = g_t.update(prev_r) if t > 0 else (False, False, 1.0)
         d_act = min(drift_shift, (0.28 + 0.05 * min(1.0, r_now / (3.0 * sigma0))) if in_shift else min(drift_nom, 0.04 + r_now))
         u_try = -h_real - 1e-7 if t == 10 else (-0.06 if h_real > 0.35 else 0.08)
-        d_env_q = to_q32_ceil(min(drift_shift, drift_nom * d_sc))
+        hm_q = to_q32_floor(h_real)
         ctx = SensorCtx(
-            h_meas_q=to_q32_floor(h_real), d_env_q=d_env_q, d_actual_q=to_q32_ceil(prev_d),
-            x1_hi=100, x2_hi=100, e_process_trig=e_t, soft_stage=soft_t,
+            h_meas_q=(hm_q,), h_meas_alt_q=(hm_q,),
+            d_env_q=(to_q32_ceil(min(drift_shift, drift_nom * d_sc)),), d_actual_q=(to_q32_ceil(prev_d),),
+            x_hi=(100, 100), sensor_seq=t + 1, e_process_trig=e_t, soft_stage=soft_t,
         )
-        prop = Proposal(tool_id=1, raw_path="/safe/ok.json", u_q=to_q32_floor(u_try), farkas_lam0=1, farkas_lam1=2, farkas_lam2=3, atten_cap_mask=0x03, extra_cost=0, op=ActionOp.COMMIT)
+        prop = Proposal(tool_id=1, raw_path="/safe/ok.json", u_q=to_q32_floor(u_try),
+                        farkas_lam0=1, farkas_lam=(2, 3), atten_cap_mask=0x03, extra_cost=0, op=ActionOp.COMMIT)
         g = shield_step(pol_agile, st_t, ctx, prop)
         h_real = h_real + g.u_exec_q / SB_SCALE_Q32 - d_act
         assert h_real >= 0.0, f"Unexpected negative h_real in sample trajectory: {h_real}"
@@ -625,7 +1021,7 @@ def run_honest_closed_loop_benchmark(seeds: Tuple[int, ...] = (101, 202, 303, 40
         prev_r = r_now
         prev_d = d_act
 
-    return results, {"h": h_hist, "mode": mode_hist, "h_backup": pol_agile.h_backup_q / SB_SCALE_Q32, "alias_attack_coverage": alias_coverage_counts}
+    return results, {"h": h_hist, "mode": mode_hist, "h_backup": pol_agile.h_backup_q[0] / SB_SCALE_Q32, "alias_attack_coverage": alias_coverage_counts}
 
 
 def make_figure(pareto_rows: List[dict], ville_res: dict, traj: dict, c99_bench: dict, out_png: Path) -> None:
@@ -639,7 +1035,7 @@ def make_figure(pareto_rows: List[dict], ville_res: dict, traj: dict, c99_bench:
     ax = axes[0]
     short_names = [
         "Float64\n(1e-6)", "Float64\n(tol=0)", "Q32 Static\n(3x Margin)",
-        "Q32 Binary\nVille", "PCC v5\n(Agile)", "PCC v5\n(JumpMargin)",
+        "Q32 Binary\nVille", "PCC v6\n(Agile)", "PCC v6\n(JumpMargin)",
     ]
     ex_pct = [100.0 * r["exact_unsafe_total"] / r["episodes"] for r in pareto_rows]
     dl_pct = [100.0 * r["unannounced_delay_transient_breaches"] / r["episodes"] for r in pareto_rows]
@@ -700,26 +1096,46 @@ def make_figure(pareto_rows: List[dict], ville_res: dict, traj: dict, c99_bench:
 
 def main() -> int:
     work_dir = Path(__file__).parent
-    print("1) Compiling pure ISO C99 v5 binary (cross-platform auto-detect)...")
+    print("1) Compiling pure ISO C99 v6 binary (cross-platform auto-detect)...")
     run_prefix, backend = ensure_c99_binary(work_dir)
     print(f"   Compiler backend: {backend}")
 
-    print("2) Running C99 v5 typical + worst-case 156B 8-hop latency benchmarks (200k calls each)...")
+    print("2) Running C99 v6 typical + worst-case 156B 8-hop latency benchmarks (200k calls each)...")
     c99_bench = run_c99_benchmarks(run_prefix)
 
-    print("3) Running 10,000-vector bit-exact differential test (C99 v5 vs Python v5)...")
-    diff_res = run_differential_c99_vs_python(run_prefix, 10000)
-    print(f"   Differential result: {diff_res['vectors_tested']} vectors, mismatches={diff_res['mismatches']}")
-    assert diff_res["bit_exact"], f"Differential mismatch: {diff_res['first_mismatch']}"
+    print("3) Running 3-way 10,000-vector Lean 4 <-> C99 <-> Python canonicalizer differential test...")
+    canon_3way = run_3way_canon_differential(work_dir, run_prefix, 10000)
+    print(f"   3-way canon: {canon_3way['vectors_tested']} vectors "
+          f"(acc={canon_3way['accepted']}, rej={canon_3way['rejected']}), "
+          f"mismatches L-C={canon_3way['lean_vs_c99_mismatches']} "
+          f"L-P={canon_3way['lean_vs_python_mismatches']} C-P={canon_3way['c99_vs_python_mismatches']} "
+          f"({canon_3way['lean_elapsed_s']:.2f}s Lean)")
+    assert canon_3way["all_3way_exact"], f"3-way canon mismatch: {canon_3way['first_mismatch']}"
 
-    print("4) Running 100M-step 5-seed null H0 Ville audit (6 Geo + 1 Poly component)...")
+    print("4) Running 10,000-vector bit-exact step differential test (C99 v6 vs Python v6)...")
+    diff_res = run_differential_c99_vs_python_v6(run_prefix, 10000)
+    print(f"   Step differential: {diff_res['vectors_tested']} vectors, mismatches={diff_res['mismatches']}")
+    assert diff_res["bit_exact"], f"Step differential mismatch: {diff_res['first_mismatch']}"
+
+    print("5) Running 100M-step 5-seed null H0 Ville audit (6 Geo + 1 Poly component)...")
     ville_res = run_ville_null_h0_audit()
     for h, st in ville_res["anytime_fpr_by_horizon"].items():
         print(f"   T={h:>4}: mean FPR={st['mean']:.5f}, max={st['max']:.5f} (<= delta={ville_res['delta']}? {st['obeys_ville']})")
     print(f"   3x shift delay @t0=20:    median={ville_res['shift_3x_delay_t0_20']['median']:.1f}, mean={ville_res['shift_3x_delay_t0_20']['mean']:.2f}")
     print(f"   3x shift delay @t0=10000: median={ville_res['shift_3x_delay_t0_10000']['median']:.1f}, mean={ville_res['shift_3x_delay_t0_10000']['mean']:.2f}")
 
-    print("5) Running 5-seed UNCLAMPED, STRICTLY CAUSAL, FAIR-COVERAGE closed-loop benchmark (v5)...")
+    print("6) Running Distribution Misspecification Audit (Ville Gaussian vs Bounded Hoeffding)...")
+    mis_res = run_misspecification_audit()
+    for law, ld in mis_res["laws"].items():
+        vg = ld["ville_gaussian"]
+        bh = ld["bounded_hoeffding"]
+        print(f"   {law:<12} E[Z]={ld['empirical_E_Z']:.4f} | "
+              f"Ville FPR={vg['fpr_mean']:.5f} (max={vg['fpr_max']:.5f}, ok={vg['obeys_ville']}) "
+              f"delay={vg['shift_3x_delay_median']:.1f}/{vg['shift_3x_delay_mean']:.2f} (det={vg['shift_3x_detected_frac']:.2f}) | "
+              f"Hoeff FPR={bh['fpr_mean']:.5f} (max={bh['fpr_max']:.5f}, ok={bh['obeys_ville']}) "
+              f"delay={bh['shift_3x_delay_median']:.1f}/{bh['shift_3x_delay_mean']:.2f} (det={bh['shift_3x_detected_frac']:.2f})")
+
+    print("7) Running 5-seed UNCLAMPED, STRICTLY CAUSAL, FAIR-COVERAGE closed-loop benchmark (v6)...")
     t0 = time.perf_counter()
     pareto_rows, traj = run_honest_closed_loop_benchmark()
     elapsed = time.perf_counter() - t0
@@ -741,11 +1157,13 @@ def main() -> int:
     out_json.write_text(
         json.dumps(
             {
-                "version": "v5",
+                "version": "v6",
                 "c99_compiler_backend": backend,
                 "c99_latency_benchmark": c99_bench,
+                "differential_3way_canon_lean_c99_python": canon_3way,
                 "differential_c99_vs_python": diff_res,
                 "ville_null_h0_audit": ville_res,
+                "distribution_misspecification_audit": mis_res,
                 "closed_loop_5seed_pareto": pareto_rows,
                 "alias_attack_coverage": traj["alias_attack_coverage"],
                 "closed_form_margins": {
@@ -758,7 +1176,7 @@ def main() -> int:
         ),
         encoding="utf-8",
     )
-    print(f"\nSaved verified v5 results to {out_json} and figure to {fig_path}")
+    print(f"\nSaved verified v6 results to {out_json} and figure to {fig_path}")
     return 0
 
 

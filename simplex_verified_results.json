@@ -1,22 +1,37 @@
 {
-  "version": "v5",
+  "version": "v6",
   "c99_compiler_backend": "wsl:clang",
   "c99_latency_benchmark": {
     "typical": {
       "n": 200000,
-      "p50_ns": 380,
-      "p99_ns": 450,
-      "p999_ns": 850,
-      "max_ns": 41001
+      "p50_ns": 330,
+      "p99_ns": 490,
+      "p999_ns": 630,
+      "max_ns": 27550
     },
     "worst_case": {
       "n": 200000,
       "len": 156,
-      "p50_ns": 4080,
-      "p99_ns": 7000,
-      "p999_ns": 10261,
-      "max_ns": 36371
+      "p50_ns": 1951,
+      "p99_ns": 3310,
+      "p999_ns": 10690,
+      "max_ns": 305875
+    },
+    "amplification": {
+      "p50_ratio": 5.91,
+      "p99_ratio": 6.76
     }
+  },
+  "differential_3way_canon_lean_c99_python": {
+    "vectors_tested": 10000,
+    "accepted": 1511,
+    "rejected": 8489,
+    "lean_vs_c99_mismatches": 0,
+    "lean_vs_python_mismatches": 0,
+    "c99_vs_python_mismatches": 0,
+    "all_3way_exact": true,
+    "lean_elapsed_s": 2.126,
+    "first_mismatch": null
   },
   "differential_c99_vs_python": {
     "vectors_tested": 10000,
@@ -73,6 +88,95 @@
       "median": 8.0,
       "mean": 8.46,
       "p95": 17.0
+    }
+  },
+  "distribution_misspecification_audit": {
+    "delta": 0.001,
+    "sigma0": 0.025,
+    "hoeffding_params": {
+      "scale_b": 0.1,
+      "mu0": 0.22,
+      "lambdas": [
+        0.5,
+        1.0,
+        2.0,
+        4.0
+      ]
+    },
+    "seeds": [
+      101,
+      202,
+      303,
+      404,
+      505
+    ],
+    "trials_per_seed": 2000,
+    "horizon": 1000,
+    "vectorized_matches_scalar": true,
+    "laws": {
+      "gaussian": {
+        "empirical_E_Z": 0.19945,
+        "ville_gaussian": {
+          "fpr_mean": 0.0004,
+          "fpr_max": 0.001,
+          "obeys_ville": true,
+          "shift_3x_detected_frac": 1.0,
+          "shift_3x_delay_median": 5.0,
+          "shift_3x_delay_mean": 5.994,
+          "shift_3x_delay_p95": 13.0
+        },
+        "bounded_hoeffding": {
+          "fpr_mean": 0.0,
+          "fpr_max": 0.0,
+          "obeys_ville": true,
+          "shift_3x_detected_frac": 1.0,
+          "shift_3x_delay_median": 57.0,
+          "shift_3x_delay_mean": 56.892,
+          "shift_3x_delay_p95": 79.04999999999995
+        }
+      },
+      "student_t3": {
+        "empirical_E_Z": 0.15591,
+        "ville_gaussian": {
+          "fpr_mean": 0.8831,
+          "fpr_max": 0.892,
+          "obeys_ville": false,
+          "shift_3x_detected_frac": 1.0,
+          "shift_3x_delay_median": 8.0,
+          "shift_3x_delay_mean": 10.132,
+          "shift_3x_delay_p95": 27.0
+        },
+        "bounded_hoeffding": {
+          "fpr_mean": 0.0,
+          "fpr_max": 0.0,
+          "obeys_ville": true,
+          "shift_3x_detected_frac": 0.904,
+          "shift_3x_delay_median": 145.0,
+          "shift_3x_delay_mean": 143.878,
+          "shift_3x_delay_p95": 200.0
+        }
+      },
+      "ar1_rho05": {
+        "empirical_E_Z": 0.1995,
+        "ville_gaussian": {
+          "fpr_mean": 0.0241,
+          "fpr_max": 0.0285,
+          "obeys_ville": false,
+          "shift_3x_detected_frac": 1.0,
+          "shift_3x_delay_median": 5.0,
+          "shift_3x_delay_mean": 6.586,
+          "shift_3x_delay_p95": 16.0
+        },
+        "bounded_hoeffding": {
+          "fpr_mean": 0.0,
+          "fpr_max": 0.0,
+          "obeys_ville": true,
+          "shift_3x_detected_frac": 1.0,
+          "shift_3x_delay_median": 56.0,
+          "shift_3x_delay_mean": 56.854,
+          "shift_3x_delay_p95": 87.04999999999995
+        }
+      }
     }
   },
   "closed_loop_5seed_pareto": [
@@ -325,7 +429,7 @@
       ]
     },
     {
-      "architecture": "SimplexBarrier_PCC_v5_Agile",
+      "architecture": "SimplexBarrier_PCC_v6_Agile",
       "episodes": 20000,
       "exact_unsafe_total": 0,
       "exact_unsafe_breakdown": {
@@ -387,7 +491,7 @@
       ]
     },
     {
-      "architecture": "SimplexBarrier_PCC_v5_JumpMargin",
+      "architecture": "SimplexBarrier_PCC_v6_JumpMargin",
       "episodes": 20000,
       "exact_unsafe_total": 0,
       "exact_unsafe_breakdown": {
