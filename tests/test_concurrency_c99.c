@@ -172,7 +172,9 @@ static void *worker_main(void *arg) {
         /* Mask atten_cap_mask conservatively if bit 0x08 might still be present — actually
          * using sb_concurrent_snapshot wasn't needed if tool rules only check 0x01|0x02|0x04
          * and (atten & cap_mask) == atten. */
-        /* Use locked monotonic seq assignment (V6-M2): ZERO external locking & ZERO spurious replays! */
+        /* Synthetic-freshness stress call: `sb_concurrent_step_auto_seq` stamps a lock-ordered seq
+         * (NO replay protection!) so this loop tests mutex safety, global/per-tool budget invariants,
+         * and audit-chain integrity. Replay protection is tested separately via `sb_concurrent_step`. */
         sb_exec_grant_t g = sb_concurrent_step_auto_seq(w->cs, ctx, &prop);
         w->ops++;
         if (g.reason == SB_ERR_INVALID_SENSOR) {
@@ -345,7 +347,7 @@ int main(void) {
            (unsigned long)final_st->audit_seq);
 
     assert(tot_ops >= 80000u);
-    assert(tot_rep == 0u); /* V6-M2: auto-seq guarantees 0 spurious scheduling replays! */
+    assert(tot_rep == 0u); /* auto-seq stamps synthetic fresh frames so mutex stress hits full budget */
     assert(tot_grants >= 5000u);
     assert(tot_stages >= 200u);
     assert(tot_commits >= 100u);
@@ -353,7 +355,27 @@ int main(void) {
     assert(tot_bk >= 10u);
     assert(tot_aud >= 500u);
 
-    /* Explicit raw replay + UINT64_MAX auto-seq saturation fail-closed checks */
+    /* Explicit primary replay-safe `sb_concurrent_step` test: fresh frame (SB_OK) -> replay (SB_ERR_INVALID_SENSOR) */
+    sb_state_t *rep_init = (sb_state_t *)calloc(1u, sizeof(*rep_init));
+    sb_concurrent_shield_t *cs_rep = (sb_concurrent_shield_t *)calloc(1u, sizeof(*cs_rep));
+    assert(rep_init != NULL && cs_rep != NULL);
+    sb_state_init(rep_init, SB_SCALE_Q32, 0x07ULL);
+    assert(sb_concurrent_init(cs_rep, &pol, rep_init) == 0);
+    free(rep_init);
+    sb_sensor_ctx_t c_rep = c_end;
+    c_rep.sensor_seq = 42u;
+    sb_proposal_t p_rep = p_end;
+    p_rep.tool_id = 1u; p_rep.raw_path = "/safe/ok_link"; p_rep.raw_path_len = 13u;
+    p_rep.atten_cap_mask = 0x07ULL; p_rep.extra_cost = 0u;
+    sb_exec_grant_t g_fresh = sb_concurrent_step(cs_rep, &c_rep, &p_rep);
+    assert(g_fresh.discrete_granted && g_fresh.reason == SB_OK);
+    sb_exec_grant_t g_replayed = sb_concurrent_step(cs_rep, &c_rep, &p_rep);
+    assert(!g_replayed.discrete_granted && g_replayed.reason == SB_ERR_INVALID_SENSOR);
+    assert(sb_concurrent_verify_audit(cs_rep));
+    sb_concurrent_destroy(cs_rep);
+    free(cs_rep);
+
+    /* Explicit raw replay on shared shield + UINT64_MAX auto-seq saturation fail-closed checks */
     c_end.sensor_seq = final_st->last_sensor_seq;
     sb_exec_grant_t g_raw_rep = sb_concurrent_step(cs, &c_end, &p_end);
     assert(!g_raw_rep.discrete_granted && g_raw_rep.reason == SB_ERR_INVALID_SENSOR);

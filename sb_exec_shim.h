@@ -37,11 +37,17 @@
  *          `sb_concurrent_snapshot` are thread-safe across arbitrary caller
  *          threads once initialized via `sb_concurrent_init` and before
  *          `sb_concurrent_destroy`.
- *        - Multi-worker pools sharing one shield should use
- *          `sb_concurrent_step_auto_seq`, which stamps a strictly monotonic
- *          `sensor_seq` inside `cs->lock` to prevent scheduling-order replay
- *          false alarms and cross-thread lease wipes. Use raw
- *          `sb_concurrent_step` only for externally-serialized sensor streams.
+ *        - **`sb_concurrent_step(cs, ctx, prop)` is the PRIMARY replay-safe
+ *          API:** it preserves the hardware/TCB monotonic `ctx->sensor_seq`
+ *          inside `cs->lock` and rejects stale/replayed frames with
+ *          `SB_ERR_INVALID_SENSOR`. Callers requiring sensor replay protection
+ *          MUST use `sb_concurrent_step` with externally-serialized/monotonic
+ *          sensor sequence numbers.
+ *        - **`sb_concurrent_step_auto_seq(cs, ctx, prop)` provides NO sensor
+ *          replay protection:** it unconditionally overwrites `ctx.sensor_seq`
+ *          with a lock-ordered counter inside `cs->lock`. Use it ONLY for
+ *          mutex/scheduling tests or when frame freshness is already guaranteed
+ *          externally before calling the shield.
  *        - Do NOT invoke `sb_concurrent_*` recursively from a signal handler or
  *          while already holding `cs`'s lock (non-recursive mutex contract).
  *
@@ -338,6 +344,8 @@ static inline void sb_concurrent_unlock(sb_concurrent_shield_t *cs) {
 #endif
 }
 
+/* Primary replay-safe API: preserves caller/TCB `ctx->sensor_seq` inside `cs->lock`
+ * so stale/replayed sensor frames are rejected with `SB_ERR_INVALID_SENSOR`. */
 static inline sb_exec_grant_t sb_concurrent_step(
     sb_concurrent_shield_t *cs,
     const sb_sensor_ctx_t  *ctx,
@@ -359,8 +367,10 @@ static inline sb_exec_grant_t sb_concurrent_step(
     return grant;
 }
 
-/* Multi-worker-safe variant: stamps monotonic `ctx.sensor_seq` INSIDE `cs->lock`
- * (closing scheduling-inversion spurious replays & cross-thread lease wipes).
+/* Convenience variant with NO sensor replay protection: unconditionally stamps a
+ * lock-ordered `ctx.sensor_seq` inside `cs->lock`. Use ONLY for mutex/scheduling
+ * tests or callers that already enforce sensor freshness externally; callers
+ * needing replay rejection MUST use `sb_concurrent_step` instead.
  * If `last_sensor_seq == UINT64_MAX`, keeps `ctx.sensor_seq = UINT64_MAX` so
  * `sb_shield_step` fails closed with `SB_ERR_INVALID_SENSOR` without wrapping. */
 static inline sb_exec_grant_t sb_concurrent_step_auto_seq(

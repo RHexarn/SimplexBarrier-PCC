@@ -272,15 +272,18 @@ static void test_v5_regressions(void) {
     g = STEP(&pol_jump, &st, &ctx_j, &p_j);
     assert(g.discrete_granted && g.reason == SB_OK);
 
-    /* M1: d_actual 0.65 > d_max anchors to h_meas */
+    /* M1 + Opus F1: out-of-envelope d_actual 0.65 > d_max enters BACKUP, wipes leases, preserves old_h
+     * (never zeroes/bricks h_q on corrupt d_actual), and subsequent honest frames recover cleanly! */
     sb_state_init(&st, q32_floor(0.80), 0x03ULL);
     sb_proposal_t p_stage = mk_prop(2u, "/safe/a.txt", 0, SB_OP_STAGE_LEASE, 500u, 0x03ULL, 0u);
     assert(STEP(&pol, &st, &ctx, &p_stage).discrete_granted && st.leases[0].active);
+    int64_t h_before_m1 = st.h_q[0];
     sb_sensor_ctx_t ctx_m1 = mk_ctx(q32_floor(0.20), q32_ceil(0.10), q32_ceil(0.65));
     g = STEP(&pol, &st, &ctx_m1, &p_benign);
     assert(g.reason == SB_ERR_INVALID_SENSOR && g.u_exec_q == pol.u_backup_q && g.leases_aborted && !st.leases[0].active);
-    assert(st.mode == SB_MODE_BACKUP && st.clean_streak == 0u);
-    assert(st.h_q[0] == sb_clamp_domain(ctx_m1.h_meas_q[0] + pol.u_backup_q - ctx_m1.d_actual_q[0]));
+    assert(st.mode == SB_MODE_BACKUP && st.clean_streak == 0u && st.h_q[0] == h_before_m1);
+    for (uint32_t k = 0u; k < pol.dwell_max; k++) assert(STEP(&pol, &st, &ctx, &p_benign).reason == SB_ERR_IN_BACKUP);
+    assert(st.mode == SB_MODE_ACTIVE);
 
     /* L1: clean_streak >= dwell_max and BACKUP+active lease fail-safe */
     sb_state_init(&st, q32_floor(0.80), 0x03ULL);
@@ -337,9 +340,11 @@ static void test_v5_regressions(void) {
         g = STEP(&pol_max, &st, &ctx_ovf, &p_benign);
         assert(g.reason == SB_ERR_IN_BACKUP && st.h_q[0] >= 0 && st.h_q[0] <= SB_DOMAIN_LIMIT_Q32);
     }
+    int64_t h_before_imax = st.h_q[0];
     ctx_ovf.d_actual_q[0] = INT64_MAX;
     g = STEP(&pol, &st, &ctx_ovf, &p_benign);
-    assert(g.reason == SB_ERR_INVALID_SENSOR && g.u_exec_q == pol.u_backup_q && st.h_q[0] == 0);
+    assert(g.reason == SB_ERR_INVALID_SENSOR && g.u_exec_q == pol.u_backup_q && st.mode == SB_MODE_BACKUP);
+    assert(st.h_q[0] == h_before_imax); /* Opus F1: corrupt INT64_MAX preserves old_h (no zeroing brick!) */
     st.mode = (sb_mode_t)99;
     g = STEP(&pol, &st, &ctx, &p_benign);
     assert(g.reason == SB_ERR_INVALID_STATE && g.u_exec_q == pol.u_backup_q && st.mode == SB_MODE_BACKUP);
@@ -597,6 +602,64 @@ static void test_v6_sensor_defense(void) {
         ctx_set_h(&h4_rec, st.h_q[0]);
     }
     assert(st.mode == SB_MODE_ACTIVE);
+
+    /* Opus F1 / F1b regressions: d_actual = 2^60 (> d_env) and d_actual = INT64_MAX at h=10.0
+     * preserve old_h and let honest frames recover cleanly (zero permanent bricking!). */
+    const int64_t bad_da[2] = { SB_DOMAIN_LIMIT_Q32, INT64_MAX };
+    for (int di = 0; di < 2; di++) {
+        sb_state_init(&st, q32_floor(10.0), 0x03ULL);
+        sb_sensor_ctx_t h10 = mk_ctx(q32_floor(10.0), q32_ceil(0.05), q32_ceil(0.02));
+        assert(STEP(&p, &st, &h10, &rd).discrete_granted);
+        int64_t h_saved = st.h_q[0];
+        sb_sensor_ctx_t bad_d = h10;
+        bad_d.d_actual_q[0] = bad_da[di];
+        g = STEP(&p, &st, &bad_d, &rd);
+        assert(g.reason == SB_ERR_INVALID_SENSOR && st.mode == SB_MODE_BACKUP && st.h_q[0] == h_saved);
+        for (uint32_t k = 0u; k < p.dwell_max; k++) {
+            g = STEP(&p, &st, &h10, &rd);
+            assert(g.reason == SB_ERR_IN_BACKUP);
+        }
+        assert(st.mode == SB_MODE_ACTIVE);
+        assert(STEP(&p, &st, &h10, &rd).discrete_granted);
+    }
+
+    /* Opus F1c / F1d regressions: invalid sensor frame due ONLY to x_hi[0] = -1 or SB_FARKAS_LIMIT+1
+     * paired with consistent h_meas=h_alt=0 MUST keep h_q untouched (trust_meas=false on !sensor_valid),
+     * so subsequent honest h=10.0 frames recover cleanly to ACTIVE! */
+    const int64_t bad_xhi[2] = { -1, SB_FARKAS_LIMIT + 1 };
+    for (int xi = 0; xi < 2; xi++) {
+        sb_state_init(&st, q32_floor(10.0), 0x03ULL);
+        sb_sensor_ctx_t h10 = mk_ctx(q32_floor(10.0), q32_ceil(0.05), q32_ceil(0.02));
+        assert(STEP(&p, &st, &h10, &rd).discrete_granted);
+        int64_t h_saved = st.h_q[0];
+        uint64_t seq_saved = st.last_sensor_seq;
+        sb_sensor_ctx_t bad_x = mk_ctx(0, q32_ceil(0.05), q32_ceil(0.02));
+        bad_x.x_hi[0] = bad_xhi[xi];
+        g = STEP(&p, &st, &bad_x, &rd);
+        assert(g.reason == SB_ERR_INVALID_SENSOR && st.mode == SB_MODE_BACKUP);
+        assert(st.h_q[0] == h_saved && st.last_sensor_seq == seq_saved);
+        for (uint32_t k = 0u; k < p.dwell_max; k++) {
+            g = STEP(&p, &st, &h10, &rd);
+            assert(g.reason == SB_ERR_IN_BACKUP);
+        }
+        assert(st.mode == SB_MODE_ACTIVE);
+        assert(STEP(&p, &st, &h10, &rd).discrete_granted);
+    }
+
+    /* Opus F3 regression: NULL proposal while healthy stays IN-MODE (no BACKUP latch or lease wipe!),
+     * while e_process_trig=true with NULL proposal STILL triggers SB_ERR_EPROCESS + BACKUP + wipe! */
+    sb_state_init(&st, q32_floor(0.80), 0x03ULL);
+    assert(STEP(&p, &st, &ctx, &stg).discrete_granted && st.leases[0].active);
+    g = STEP(&p, &st, &ctx, NULL);
+    assert(!g.discrete_granted && g.continuous_used_backup && !g.leases_aborted);
+    assert(g.reason == SB_ERR_DOMAIN && g.u_exec_q == p.u_backup_q && st.mode == SB_MODE_ACTIVE && st.leases[0].active);
+    sb_sensor_ctx_t ctx_soft_null = ctx; ctx_soft_null.soft_stage = true;
+    g = STEP(&p, &st, &ctx_soft_null, NULL);
+    assert(g.reason == SB_ERR_DOMAIN && g.u_exec_q == p.u_backup_q && st.mode == SB_MODE_LEASE_STAGED && st.leases[0].active);
+    sb_sensor_ctx_t ctx_ep_null = ctx; ctx_ep_null.e_process_trig = true;
+    g = STEP(&p, &st, &ctx_ep_null, NULL);
+    assert(!g.discrete_granted && g.continuous_used_backup && g.leases_aborted && !st.leases[0].active);
+    assert(g.reason == SB_ERR_EPROCESS && g.u_exec_q == p.u_backup_q && st.mode == SB_MODE_BACKUP);
 
     /* First-ever frame is exempt from the jump check (no prior estimate) */
     sb_state_init(&st, 0, 0x03ULL);

@@ -1258,12 +1258,15 @@ def backupStep (p : Policy) (s : State) (hCurrQ dActualQ : Int) (eAlert isPreemp
     { base with mode := .backup, cleanStreak := 0 }
 
 /-- Fail-safe backup when sensor is out-of-envelope or state invalid.
-    Exact bit-for-bit mirror of C99 v6 `sb_failsafe_backup` / Python `_failsafe_backup`
-    (closes `V6-H1`, `V6-H2`, `V6-H3A/B/C`, and `V6-H4` simultaneously):
+    Exact bit-for-bit mirror of C99 v6.1 `sb_failsafe_backup` / Python `_failsafe_backup`
+    (closes `V6-H1`, `V6-H2`, `V6-H3A/B/C`, `V6-H4`, and Opus Finding #1 out-of-envelope
+    `d_actual`/`d_env` bricking simultaneously):
     - Enforces universal monotone non-inflation: `hNext ≤ clampDomain s.hQ`.
     - Only permits downward anchoring when `trustMeas = true`, `ctx` is sequence-fresh
-      (`s.hasStepped → ctx.sensorSeq > s.lastSensorSeq`), and primary/secondary estimators are
-      in-domain, skew-consistent, and jump-consistent (otherwise preserves `oldH := clampDomain s.hQ`). -/
+      (`s.hasStepped → ctx.sensorSeq > s.lastSensorSeq`), primary/secondary estimators are
+      in-domain, skew-consistent, and jump-consistent, AND `0 ≤ dEnvQ ≤ dMaxQ` and
+      `-DOMAIN_LIMIT ≤ dActualQ ≤ dEnvQ` (otherwise preserves `oldH := clampDomain s.hQ`,
+      never zeroing `hQ` on corrupt `d_actual`!). -/
 def failsafeBackup (p : Policy) (s : State) (ctx : SensorCtx) (trustMeas : Bool := true) : State × Int :=
   let oldH := clampDomain s.hQ
   let fresh := decide (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq)
@@ -1273,15 +1276,14 @@ def failsafeBackup (p : Policy) (s : State) (ctx : SensorCtx) (trustMeas : Bool 
             0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
             ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
             ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+            0 ≤ ctx.dEnvQ ∧ ctx.dEnvQ ≤ p.dMaxQ ∧
+            -DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ ctx.dEnvQ ∧
             ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
                ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ))
   let hNext :=
     if chanOk then
-      if ctx.dActualQ > DOMAIN_LIMIT then 0
-      else if ctx.dActualQ ≥ -DOMAIN_LIMIT then
-        let cand := clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
-        if cand < oldH then cand else oldH
-      else oldH
+      let cand := clampDomain (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
+      if cand < oldH then cand else oldH
     else oldH
   ({ s with hQ := hNext, leases := clearAllLeases s.leases, mode := .backup, cleanStreak := 0 }, p.uBackupQ)
 
@@ -1340,11 +1342,11 @@ def shieldStep (p : Policy) (s : State) (ctx : SensorCtx)
         lastSensorSeq := ctx.sensorSeq
         hasStepped := true }
 
-/-- Total Hybrid Step returning `(nextState, uExecQ)` matching C99/Python v6 `sb_shield_step_core`:
-    1. Static sensor validation (`sensorValidBool`: domain bounds + dual-estimator skew) → `failsafeBackup(..., trustMeas := true)`.
-    2. State invariant validation (`stateOk`) → `failsafeBackup(..., trustMeas := true)`.
-    3. Monotonic sequence anti-replay (`s.hasStepped && ctx.sensorSeq ≤ s.lastSensorSeq`) → `failsafeBackup(..., trustMeas := false)` (no re-anchor to stale frame, `lastSensorSeq` unchanged!).
-    4. Upward perception jump check (`s.hasStepped && ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ`) → `failsafeBackup(..., trustMeas := false)` (BEFORE advancing `lastSensorSeq`, no re-anchor to spoofed frame; closes V6-H1 & V6-H2!).
+/-- Total Hybrid Step returning `(nextState, uExecQ)` matching C99/Python v6.1.1 `sb_shield_step_core`:
+    1. Static sensor validation (`!sensorValidBool p ctx`) → `failsafeBackup(..., trustMeas := false)` (NO invalid sensor frame—including `xHi < 0` or `xHi > FARKAS_LIMIT`—can ever alter `s.hQ`, `lastSensorSeq`, or `hasStepped`; closes Opus `F1c`/`F1d`!).
+    2. State invariant validation (`!stateOk`, with valid sensor) → `failsafeBackup(..., trustMeas := true)`.
+    3. Monotonic sequence anti-replay (`s.hasStepped && ctx.sensorSeq ≤ s.lastSensorSeq`) → `failsafeBackup(..., trustMeas := false)`.
+    4. Upward perception jump check (`s.hasStepped && ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ`) → `failsafeBackup(..., trustMeas := false)`.
     5. Advance monotonic sequence (`lastSensorSeq := ctx.sensorSeq, hasStepped := true`).
     6. Verified `shieldStep` transition. -/
 def shieldStepTotal (p : Policy) (s : State) (ctx : SensorCtx)
@@ -1355,7 +1357,9 @@ def shieldStepTotal (p : Policy) (s : State) (ctx : SensorCtx)
                          s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
                          countActive s.leases ≤ p.maxStagedLeases ∧
                          s.leases.length = p.maxStagedLeases)
-  if !sensorValidBool p ctx || !stateOk then
+  if !sensorValidBool p ctx then
+    failsafeBackup p s ctx false
+  else if !stateOk then
     failsafeBackup p s ctx true
   else if s.hasStepped && decide (ctx.sensorSeq ≤ s.lastSensorSeq) then
     failsafeBackup p s ctx false
@@ -1932,25 +1936,13 @@ theorem failsafeBackup_props (p : Policy) (s : State) (ctx : SensorCtx) (trustMe
   have hCandLim := clampDomain_le_limit (ctx.hMeasQ + p.uBackupQ - ctx.dActualQ)
   refine ⟨rfl, rfl, sumReserved_clearAll s.leases, countActive_clearAll s.leases, ?_, ?_, ?_, rfl, rfl, rfl⟩
   · split
-    · split
-      · omega
-      · split
-        · split <;> omega
-        · exact hOld0
+    · split <;> omega
     · exact hOld0
   · split
-    · split
-      · unfold DOMAIN_LIMIT; omega
-      · split
-        · split <;> omega
-        · exact hOldLim
+    · split <;> omega
     · exact hOldLim
   · split
-    · split
-      · omega
-      · split
-        · split <;> omega
-        · omega
+    · split <;> omega
     · omega
 
 /-- Theorem 17: Fail-Safe Backup Guarantee on Out-of-Envelope Sensor OR Invalid State (v6).
@@ -1969,36 +1961,45 @@ theorem failsafe_backup_on_invalid_sensor_or_state
     0 ≤ res.1.hQ ∧ res.1.hQ ≤ DOMAIN_LIMIT ∧
     res.1.hQ ≤ clampDomain s.hQ ∧
     res.2 = p.uBackupQ := by
-  have hCond : (!sensorValidBool p ctx || !decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                s.cleanStreak < p.dwellMax ∧
-                (s.mode = .backup → countActive s.leases = 0) ∧
-                s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
-                countActive s.leases ≤ p.maxStagedLeases ∧
-                s.leases.length = p.maxStagedLeases)) = true := by
-    rcases hBad with hSens | hNeg | hStreak
-    · simp [hSens]
-    · have hNot : ¬ (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                     s.cleanStreak < p.dwellMax ∧
-                     (s.mode = .backup → countActive s.leases = 0) ∧
-                     s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
-                     countActive s.leases ≤ p.maxStagedLeases ∧
-                     s.leases.length = p.maxStagedLeases) := by omega
-      simp [hNot]
-    · have hNot : ¬ (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                     s.cleanStreak < p.dwellMax ∧
-                     (s.mode = .backup → countActive s.leases = 0) ∧
-                     s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
-                     countActive s.leases ≤ p.maxStagedLeases ∧
-                     s.leases.length = p.maxStagedLeases) := by omega
-      simp [hNot]
   unfold shieldStepTotal
   dsimp only
-  rw [hCond]
-  simp only [↓reduceIte]
-  have hf := failsafeBackup_props p s ctx true
-  dsimp only at hf
-  exact ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
-         hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.2⟩
+  cases hSens : sensorValidBool p ctx with
+  | false =>
+    simp only [Bool.not_false, ↓reduceIte]
+    have hf := failsafeBackup_props p s ctx false
+    dsimp only at hf
+    exact ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+           hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.2⟩
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hStateFalse : decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+        s.cleanStreak < p.dwellMax ∧
+        (s.mode = .backup → countActive s.leases = 0) ∧
+        s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
+        countActive s.leases ≤ p.maxStagedLeases ∧
+        s.leases.length = p.maxStagedLeases) = false := by
+      rcases hBad with hS | hNeg | hStreak
+      · simp [hSens] at hS
+      · have hNot : ¬ (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                       s.cleanStreak < p.dwellMax ∧
+                       (s.mode = .backup → countActive s.leases = 0) ∧
+                       s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
+                       countActive s.leases ≤ p.maxStagedLeases ∧
+                       s.leases.length = p.maxStagedLeases) := by omega
+        exact decide_eq_false hNot
+      · have hNot : ¬ (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                       s.cleanStreak < p.dwellMax ∧
+                       (s.mode = .backup → countActive s.leases = 0) ∧
+                       s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
+                       countActive s.leases ≤ p.maxStagedLeases ∧
+                       s.leases.length = p.maxStagedLeases) := by omega
+        exact decide_eq_false hNot
+    rw [hStateFalse]
+    simp only [Bool.not_false, ↓reduceIte]
+    have hf := failsafeBackup_props p s ctx true
+    dsimp only at hf
+    exact ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+           hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.2⟩
 
 /-- Theorem 18: Anti-Starvation Non-Lockout Guarantee (v5 — Closes `FLAG_5_STARVATION_DOS`).
     When the shield is NOT in `.backup` and the trusted shift guard has NOT fired
@@ -2023,25 +2024,31 @@ theorem malformed_proposal_no_backup_lockout
       · simp only [hdisc, Bool.false_eq_true, ↓reduceIte]; exact ⟨trivial, hnm⟩
     · simp only [hcont, Bool.false_eq_true, ↓reduceIte]; exact ⟨trivial, hnm⟩
 
-/-- Theorem 20: Sensor Defense-in-Depth Fail-Safe Guarantee (Item #2B — Closes V6-H1/H2/H3/H4).
+/-- Theorem 20: Sensor Defense-in-Depth Fail-Safe Guarantee (Item #2B — Closes V6-H1/H2/H3/H4 & Opus #1/F1c/F1d).
     Unconditionally fails safe into `.backup` (`uBackupQ`, leases wiped, `cleanStreak = 0`,
     `0 ≤ hQ ≤ DOMAIN_LIMIT`, monotone non-inflation `hQ ≤ clampDomain s.hQ`, `lastSensorSeq` &
     `hasStepped` UNCHANGED) AND proves exact `0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT → res.1.hQ = s.hQ`
-    across ALL sensor-attack disjuncts:
-    1. Replayed or out-of-order sensor frame (`s.hasStepped = true ∧ ctx.sensorSeq ≤ s.lastSensorSeq`),
-    2. Dual-estimator skew exceeding `p.maxSensorSkewQ` (either direction — closes `V6-H3A`),
-    3. Secondary estimator out-of-domain (`hMeasAltQ < 0 ∨ hMeasAltQ > DOMAIN_LIMIT`),
-    4. Physically impossible upward perception jump (`s.hasStepped = true ∧ ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ` — closes `V6-H1` & `V6-H2`),
-    5. Out-of-domain primary sensor fault (`ctx.hMeasQ < 0 ∨ ctx.hMeasQ > DOMAIN_LIMIT` — closes `V6-H3B` & `V6-H4`). -/
+    on ANY invalid sensor frame (`sensorValidBool p ctx = false` — including `xHi < 0` or
+    `xHi > FARKAS_LIMIT`, closing Opus `F1c`/`F1d`!) OR any dynamic sensor-defense attack:
+    1. Any static-invalid sensor frame (`sensorValidBool p ctx = false`),
+    2. Replayed or out-of-order sensor frame (`s.hasStepped = true ∧ ctx.sensorSeq ≤ s.lastSensorSeq`),
+    3. Dual-estimator skew exceeding `p.maxSensorSkewQ` (either direction — closes `V6-H3A`),
+    4. Secondary estimator out-of-domain (`hMeasAltQ < 0 ∨ hMeasAltQ > DOMAIN_LIMIT`),
+    5. Physically impossible upward perception jump (`s.hasStepped = true ∧ ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ` — closes `V6-H1` & `V6-H2`),
+    6. Out-of-domain primary sensor fault (`ctx.hMeasQ < 0 ∨ ctx.hMeasQ > DOMAIN_LIMIT` — closes `V6-H3B` & `V6-H4`),
+    7. Out-of-envelope disturbance fault (`dActualQ > dEnvQ ∨ dActualQ > dMaxQ ∨ dActualQ < -DOMAIN_LIMIT ∨ dEnvQ < 0 ∨ dEnvQ > dMaxQ` — closes Opus `F1`/`F1b`). -/
 theorem sensor_defense_in_depth_failsafe
     (p : Policy) (s : State) (ctx : SensorCtx) (rule : ToolRule) (canonOk : Bool) (prop : UntrustedProposal)
     (hAttack :
+      sensorValidBool p ctx = false ∨
       (s.hasStepped = true ∧ ctx.sensorSeq ≤ s.lastSensorSeq) ∨
       (ctx.hMeasQ - ctx.hMeasAltQ > p.maxSensorSkewQ) ∨
       (ctx.hMeasAltQ - ctx.hMeasQ > p.maxSensorSkewQ) ∨
       (ctx.hMeasAltQ < 0 ∨ ctx.hMeasAltQ > DOMAIN_LIMIT) ∨
       (s.hasStepped = true ∧ ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ) ∨
-      (ctx.hMeasQ < 0 ∨ ctx.hMeasQ > DOMAIN_LIMIT)) :
+      (ctx.hMeasQ < 0 ∨ ctx.hMeasQ > DOMAIN_LIMIT) ∨
+      (ctx.dActualQ > ctx.dEnvQ ∨ ctx.dActualQ > p.dMaxQ ∨ ctx.dActualQ < -DOMAIN_LIMIT ∨
+       ctx.dEnvQ < 0 ∨ ctx.dEnvQ > p.dMaxQ)) :
     let res := shieldStepTotal p s ctx rule canonOk prop
     res.1.mode = .backup ∧
     res.1.cleanStreak = 0 ∧
@@ -2061,110 +2068,104 @@ theorem sensor_defense_in_depth_failsafe
     · split <;> omega
   unfold shieldStepTotal
   dsimp only
-  cases hEarly : (!sensorValidBool p ctx || !decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-      s.cleanStreak < p.dwellMax ∧
-      (s.mode = .backup → countActive s.leases = 0) ∧
-      s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
-      countActive s.leases ≤ p.maxStagedLeases ∧
-      s.leases.length = p.maxStagedLeases)) with
-  | true =>
-    simp only [↓reduceIte]
-    have hf := failsafeBackup_props p s ctx true
+  cases hSens : sensorValidBool p ctx with
+  | false =>
+    simp only [Bool.not_false, ↓reduceIte]
+    have hf := failsafeBackup_props p s ctx false
     dsimp only at hf
     refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
             hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
     intro hDom
     unfold failsafeBackup
-    dsimp only
-    have hChanFalse : (true && decide (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) &&
-      decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
-              0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
-              ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
-              ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
-              ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                 ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ))) = false := by
-      rcases hAttack with ⟨hStep, hSeq⟩ | hSkew1 | hSkew2 | hAltDom | ⟨hStep, hJump⟩ | hPrimDom
-      · have hNot : ¬ (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) := by
-          intro h; have := h hStep; omega
-        rw [decide_eq_false hNot]; rfl
-      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
-                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
-                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
-                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
-                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
-        rw [decide_eq_false hNot, Bool.and_false]
-      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
-                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
-                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
-                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
-                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
-        rw [decide_eq_false hNot, Bool.and_false]
-      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
-                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
-                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
-                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
-                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
-        rw [decide_eq_false hNot, Bool.and_false]
-      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
-                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
-                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
-                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
-                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by
-          intro h; exact h.2.2.2.2.2.2 ⟨hStep, hDom.1, hDom.2, hJump⟩
-        rw [decide_eq_false hNot, Bool.and_false]
-      · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
-                       0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
-                       ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
-                       ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
-                       ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
-                          ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by omega
-        rw [decide_eq_false hNot, Bool.and_false]
-    rw [hChanFalse]
-    simp only [Bool.false_eq_true, ↓reduceIte]
+    simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     exact hClampSelf hDom
-  | false =>
-    simp only [Bool.false_eq_true, ↓reduceIte]
-    have hSensOk : sensorValidBool p ctx = true := by
-      cases hs : sensorValidBool p ctx
-      · simp [hs] at hEarly
-      · rfl
-    cases hRep : (s.hasStepped && decide (ctx.sensorSeq ≤ s.lastSensorSeq)) with
-    | true =>
-      simp only [↓reduceIte]
-      have hf := failsafeBackup_props p s ctx false
-      dsimp only at hf
-      refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
-              hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
-      intro hDom
-      unfold failsafeBackup
-      simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-      exact hClampSelf hDom
+  | true =>
+    simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    have hDynAttack :
+        (s.hasStepped = true ∧ ctx.sensorSeq ≤ s.lastSensorSeq) ∨
+        (s.hasStepped = true ∧ ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ) := by
+      have hSensProp := hSens
+      unfold sensorValidBool at hSensProp
+      simp only [decide_eq_true_eq] at hSensProp
+      rcases hAttack with hBadSens | hRep | hSkew1 | hSkew2 | hAltDom | hJump | hPrimDom | hDistBad
+      · simp [hSens] at hBadSens
+      · exact Or.inl hRep
+      · omega
+      · omega
+      · omega
+      · exact Or.inr hJump
+      · omega
+      · omega
+    cases hStOk : decide (0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+        s.cleanStreak < p.dwellMax ∧
+        (s.mode = .backup → countActive s.leases = 0) ∧
+        s.blastUsed + sumReserved s.leases ≤ p.blastCap ∧
+        countActive s.leases ≤ p.maxStagedLeases ∧
+        s.leases.length = p.maxStagedLeases) with
     | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      have hJumpTrue : (s.hasStepped && decide (ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) = true := by
-        unfold sensorValidBool at hSensOk
-        simp only [decide_eq_true_eq] at hSensOk
-        rcases hAttack with ⟨hStep, hSeq⟩ | hSkew1 | hSkew2 | hAltDom | ⟨hStep, hJump⟩ | hPrimDom
-        · simp [hStep, hSeq] at hRep
-        · omega
-        · omega
-        · omega
-        · simp [hStep, hJump]
-        · omega
-      rw [hJumpTrue]
-      simp only [↓reduceIte]
-      have hf := failsafeBackup_props p s ctx false
+      simp only [Bool.not_false, ↓reduceIte]
+      have hf := failsafeBackup_props p s ctx true
       dsimp only at hf
       refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
               hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
       intro hDom
       unfold failsafeBackup
-      simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      dsimp only
+      have hChanFalse : (true && decide (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) &&
+        decide (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                0 ≤ ctx.dEnvQ ∧ ctx.dEnvQ ≤ p.dMaxQ ∧
+                -DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ ctx.dEnvQ ∧
+                ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                   ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ))) = false := by
+        rcases hDynAttack with ⟨hStep, hSeq⟩ | ⟨hStep, hJump⟩
+        · have hNot : ¬ (s.hasStepped = true → ctx.sensorSeq > s.lastSensorSeq) := by
+            intro h; have := h hStep; omega
+          rw [decide_eq_false hNot]; rfl
+        · have hNot : ¬ (0 ≤ ctx.hMeasQ ∧ ctx.hMeasQ ≤ DOMAIN_LIMIT ∧
+                         0 ≤ ctx.hMeasAltQ ∧ ctx.hMeasAltQ ≤ DOMAIN_LIMIT ∧
+                         ctx.hMeasQ - ctx.hMeasAltQ ≤ p.maxSensorSkewQ ∧
+                         ctx.hMeasAltQ - ctx.hMeasQ ≤ p.maxSensorSkewQ ∧
+                         0 ≤ ctx.dEnvQ ∧ ctx.dEnvQ ≤ p.dMaxQ ∧
+                         -DOMAIN_LIMIT ≤ ctx.dActualQ ∧ ctx.dActualQ ≤ ctx.dEnvQ ∧
+                         ¬ (s.hasStepped = true ∧ 0 ≤ s.hQ ∧ s.hQ ≤ DOMAIN_LIMIT ∧
+                            ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) := by
+            intro h; exact h.2.2.2.2.2.2.2.2.2.2 ⟨hStep, hDom.1, hDom.2, hJump⟩
+          rw [decide_eq_false hNot, Bool.and_false]
+      rw [hChanFalse]
+      simp only [Bool.false_eq_true, ↓reduceIte]
       exact hClampSelf hDom
+    | true =>
+      simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      cases hRep : (s.hasStepped && decide (ctx.sensorSeq ≤ s.lastSensorSeq)) with
+      | true =>
+        simp only [↓reduceIte]
+        have hf := failsafeBackup_props p s ctx false
+        dsimp only at hf
+        refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+                hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
+        intro hDom
+        unfold failsafeBackup
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        exact hClampSelf hDom
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        have hJumpTrue : (s.hasStepped && decide (ctx.hMeasQ > s.hQ + p.uMaxQ + p.maxHJumpQ)) = true := by
+          rcases hDynAttack with ⟨hStep, hSeq⟩ | ⟨hStep, hJump⟩
+          · simp [hStep, hSeq] at hRep
+          · simp [hStep, hJump]
+        rw [hJumpTrue]
+        simp only [↓reduceIte]
+        have hf := failsafeBackup_props p s ctx false
+        dsimp only at hf
+        refine ⟨hf.1, hf.2.1, hf.2.2.1, hf.2.2.2.1, hf.2.2.2.2.1, hf.2.2.2.2.2.1,
+                hf.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.1, hf.2.2.2.2.2.2.2.2.1, ?_, hf.2.2.2.2.2.2.2.2.2⟩
+        intro hDom
+        unfold failsafeBackup
+        simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+        exact hClampSelf hDom
 
 /- ============================================================================
  * GENERAL N-DIM POLYTOPE FARKAS & MULTI-CBF COMPOSITION (Item #3)

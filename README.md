@@ -1,31 +1,32 @@
-# SimplexBarrier-PCC (v6)
+# SimplexBarrier-PCC (v6.1)
 
 **Proof-Carrying Hybrid Runtime Safety Micro-Kernel for Autonomous AI Agents & Robots — Pure ISO C99 Micro-Kernel (`0 malloc`, `0 floats`, `0 __int128`, `0` hot-path divisions), 22 Machine-Checked Pure-`Init` Lean 4.37.1 Theorems (Including String-Level Canonicalizer Soundness), 8 Z3 SMT Certificates, Live Linux `openat2(2)` TOCTOU & Thread-Safe Execution Shim, and Distribution-Free Bounded-Residual Shift Detection.**
 
 *Project Vitruvian — explicitly differentiated from `SafeBarrier-AV` (standalone continuous AV SOS-CBF) and `agent.lean` (static discrete ACL gates) by unifying a strict 3-way trust-boundary discrete capability/Galois/exact-slot-lease/audit-ring micro-kernel with multi-CBF ($M \le 4$) actuator-bounded sensor-defense-in-depth Q32.32 floor-CBF + first-class integer 1-step jump margin (`Policy.d_jump_q`) + general $N$-dim ($N \le 8$) polytope Farkas dual checking, non-starving anti-DoS proposal rejection, guaranteed monotone non-inflating fail-safe Dual-Clock Simplex backup, a real POSIX `openat2` + mutex execution shim, and both Gaussian-calibrated and distribution-free Hoeffding anytime-valid shift guards.*
 
-![SimplexBarrier-PCC v6 Unclamped Causal Fair-Coverage Audit](fig1_simplex_pareto_and_trajectory.png)
+![SimplexBarrier-PCC v6.1 Unclamped Causal Fair-Coverage Audit](fig1_simplex_pareto_and_trajectory.png)
 
 ---
 
-## Verified Highlights (v6 — Closing All 7 Architecture & Claim-vs.-Reality Gaps)
+## Verified Highlights (v6.1 — Closing All 7 Architecture Gaps + Opus 5.5 Cleanroom Findings)
 
-All 7 critique items from independent cleanroom white-box review (plus all Round-1 & Round-2 hostile red-team findings `V6-H1..H4`, `V6-M1..M2`, `V6-L1`, `V6-A1`) are closed in lockstep across C99, Python, Lean 4.37.1, Z3 5.5.0, the OS execution shim, and the 8-flag CTF arena (`V6_VERDICT: UNBREAKABLE_SIGN_OFF`):
+All 7 critique items from independent cleanroom white-box review (plus hostile `auditor-carbon` findings `V6-H1..H4`, `V6-M1..M2`, `V6-L1`, `V6-A1` **and** cleanroom **Claude Opus 5.5** findings `F1`/`F1b`/`F1c`/`F1d` invalid-sensor `h_q` bricking, `F2` `sb_concurrent_step_auto_seq` replay contract, `F3` `NULL`/`None` proposal lockout, and honest `DOC-CLAIM` tightenings) are closed in lockstep across C99, Python, Lean 4.37.1, Z3 5.5.0, the OS execution shim, and the 8-flag CTF arena:
 
-1. **String-Level Canonicalizer Formally Verified in Lean 4 (Item #1 — Theorem 19 + 3-Way Parity):**
-   - `SimplexBarrierPCC.lean` now formalizes the actual character/string-level percent-decoder, slash/`.` normalizer, longest-prefix alias rewriter, and canonical prefix overwrite in Pure-`Init` Lean 4 (`Theorem 19: galoisCanonicalize_sound`), proving literal `prefNorm ++ "/"` containment, `validCanonPath`, and alias fixed-point confluence.
-   - Verified **10,000 / 10,000 exact 3-way agreement** (`L-C=0`, `L-P=0`, `C-P=0`, `1,511` accepted / `8,489` rejected) across compiled Lean 4 (`tests/lean_canon_oracle.lean`), C99 (`simplex_barrier_pcc.h`), and Python (`simplex_barrier_pcc.py`), plus `300,000`-path C99 v6-vs-v5 equivalence (`2.87×` speedup).
-2. **Real OS `openat2(2)` Execution Shim & Sensor Defense-in-Depth (Item #2 — `sb_exec_shim.h` + Theorem 20):**
-   - Ships [`sb_exec_shim.h`](sb_exec_shim.h) providing pinned-root file execution via Linux `openat2(2)` (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`, with portable POSIX component-wise `openat(..., O_NOFOLLOW)` fallback).
-   - Stress-tested live against a concurrent attacker `pthread` running **`72,188`** rapid `renameat2(RENAME_EXCHANGE)`, `unlinkat`/`symlinkat`, and directory-swap attacks (`tests/test_toctou_race.c`, Clang ASan+UBSan): **`0` canary leaks, `0` torn reads, `0` unexpected errors** across **`121,129`+** opens (10/10 consecutive runs = `721,880` swaps, `0` leaks).
-   - Adds sensor defense-in-depth inside `SensorCtx` (`h_meas_alt_q`, strictly monotonic `sensor_seq`, `max_sensor_skew_q`, `max_h_jump_q`) and a unified monotone non-inflating `sb_failsafe_backup` (`s_next.h_q[k] <= clamp_domain(s.h_q[k])`), formally proven across all 6 sensor-attack disjuncts in Lean **Theorems 17 & 20**.
-3. **General $N$-Dim Polytope Farkas ($N \le 8$) & Multi-CBF Composition ($M \le 4$) (Item #3 — Theorems 21 & 22, Z3 Proofs 2 & 3):**
-   - Replaces the fixed 2D polytope and scalar barrier with arbitrary $N$-dim ($1 \le N \le 8$, `SB_FARKAS_LIMIT = 2^27`, zero-overflow proven in Z3 Proof 3) Farkas certificate verification (`Theorem 21: farkas_nd_polytope_sound`) and $M$-barrier ($1 \le M \le 4$) simultaneous CBF composition (`Theorem 22: multi_cbf_composition_sound`).
-4. **Explicit Concurrency Contract & Thread-Safe C99 Wrapper (Item #4 — `sb_concurrent_shield_t` + Clang TSan):**
-   - Documents the single-writer/mutex contract for `sb_state_t` and ships `sb_concurrent_shield_t` (`pthread_mutex_t` on POSIX / `SRWLOCK` on Win32) with locked monotonic sequence assignment (`sb_concurrent_step_auto_seq`).
-   - Verified under **Clang ThreadSanitizer (`-fsanitize=thread`)** and ASan+UBSan across **8 pthreads × 12,000 = `96,000` concurrent ops** (`tests/test_concurrency_c99.c`): **`0` data races, `0` spurious replays, `0` global or per-tool budget overruns**, and a valid `96,008`-entry hash-chained audit ring.
-5. **Distribution-Free Bounded-Residual Shift Guard & Misspecification Audit (Item #5 — `BoundedSubGaussianShiftGuard` + Z3 Proof 8):**
-   - Ships `BoundedSubGaussianShiftGuard` (Hoeffding bounded-residual e-process on `Z_t = min(1, |r_t|/b) ∈ [0, 1]`, λ-grid verified in Z3 Proof 8) alongside `DualMixtureShiftGuard`, and audits both under model misspecification (5 seeds × 2,000 trials × 1,000 steps, `δ = 0.001`):
+1. **String-Level Canonicalizer Formally Verified in Lean 4 (Theorem 19 + 3-Way Parity):**
+   - `SimplexBarrierPCC.lean` formalizes the character/string-level percent-decoder, slash/`.` normalizer, longest-prefix alias rewriter, and canonical prefix overwrite in Pure-`Init` Lean 4 (`Theorem 19: galoisCanonicalize_sound`), proving literal `prefNorm ++ "/"` containment, `validCanonPath`, and alias fixed-point confluence.
+   - Verified **10,000 / 10,000 exact 3-way agreement** (`L-C=0`, `L-P=0`, `C-P=0`, `1,511` accepted / `8,489` rejected) across compiled Lean 4 (`tests/lean_canon_oracle.lean`), C99 (`simplex_barrier_pcc.h`), and Python (`simplex_barrier_pcc.py`), plus `300,000`-path C99 v6-vs-v5 equivalence.
+2. **Real OS `openat2(2)` Execution Shim & Sensor Defense-in-Depth (`sb_exec_shim.h` + Theorem 20):**
+   - Ships [`sb_exec_shim.h`](sb_exec_shim.h) providing pinned-root file execution via Linux `openat2(2)` (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`, with portable POSIX component-wise `openat(..., O_NOFOLLOW)` fallback; no `RESOLVE_NO_XDEV` or hardlink flag; fails closed on seccomp `EPERM`).
+   - Stress-tested live against a concurrent attacker `pthread` running **`72,188`** rapid `renameat2(RENAME_EXCHANGE)`, `unlinkat`/`symlinkat`, and directory-swap attacks (`tests/test_toctou_race.c`, Clang ASan+UBSan): **`0` canary leaks, `0` torn reads, `0` unexpected errors** across **`146,919`** opens.
+   - Adds sensor defense-in-depth inside `SensorCtx` (`h_meas_alt_q`, strictly monotonic `sensor_seq`, `max_sensor_skew_q`, `max_h_jump_q`). On **every** invalid sensor frame (static validation incl. `x_hi`, skew, out-of-envelope `d_actual`/`d_env`, replay, or upward jump), `sb_shield_step_core` invokes `sb_failsafe_backup(..., trust_meas = false)` so **`s->h_q` and `last_sensor_seq` are preserved verbatim** and corrupt frames can never zero `h_q` or brick honest recovery (proven in Lean **Theorems 17 & 20**).
+   - Missing (`NULL`/`None`) proposals while `e_process_trig == false` execute safe 1-tick backup actuation in-mode (`SB_ERR_DOMAIN`) without latching multi-tick `BACKUP` lockout.
+3. **General $N$-Dim Polytope Farkas ($N \le 8$) & Multi-CBF Composition ($M \le 4$) (Theorems 21 & 22, Z3 Proofs 2 & 3):**
+   - Replaces the fixed 2D polytope and scalar barrier with arbitrary $N$-dim ($1 \le N \le 8$, `SB_FARKAS_LIMIT = 2^27`, zero-overflow proven in Z3 Proof 3) Farkas certificate verification (`Theorem 21: farkas_nd_polytope_sound`) and $M$-barrier ($1 \le M \le 4$) simultaneous CBF composition (`Theorem 22: multi_cbf_composition_sound`, a per-channel lift of Thm. 3). *(Honest note: against a single halfspace `a·x_hi < b` with trusted `a`, `b`, and `x_hi`, the trivial witness `λ = λ₀·a` always succeeds; the Farkas check verifies a proof-carrying witness interface over trusted bounds rather than defending against an untrusted planner by itself.)*
+4. **Explicit Concurrency Contract & Thread-Safe C99 Wrapper (`sb_concurrent_shield_t` + Clang TSan):**
+   - Documents the single-writer/mutex contract for `sb_state_t` and ships `sb_concurrent_shield_t` (`pthread_mutex_t` on POSIX / `SRWLOCK` on Win32). **`sb_concurrent_step(cs, &ctx, prop)`** is the **primary replay-safe API** (preserving hardware/TCB `sensor_seq` inside the lock and rejecting replays with `SB_ERR_INVALID_SENSOR`). **`sb_concurrent_step_auto_seq`** provides **NO sensor replay protection** (it stamps a lock-ordered synthetic sequence number unconditionally for mutex/scheduling tests or callers verifying freshness externally).
+   - Verified under **Clang ThreadSanitizer (`-fsanitize=thread`)** across **8 pthreads × 12,000 = `96,000` concurrent ops** (`tests/test_concurrency_c99.c`): **`0` data races, `0` budget overruns**, explicit `sb_concurrent_step` fresh→replay rejection (`SB_OK` → `SB_ERR_INVALID_SENSOR`), and a valid `96,008`-entry hash-chained audit ring.
+5. **Distribution-Free Bounded-Residual Shift Guard & Misspecification Audit (`BoundedSubGaussianShiftGuard` + Z3 Proof 8):**
+   - Ships `BoundedSubGaussianShiftGuard` (Hoeffding bounded-residual e-process on `Z_t = min(1, |r_t|/b) ∈ [0, 1]`, λ-grid verified in Z3 Proof 8) alongside `VilleMixtureShiftGuard`, and audits both under model misspecification (5 seeds × 2,000 trials × 1,000 steps, `δ = 0.001`):
 
 | Residual Law ($H_0$) | `Ville` Gaussian FPR (mean / max) | `Ville` Obeys $\delta$? | `Ville` 3× Shift Median Delay | `Hoeffding` Bounded FPR (mean / max) | `Hoeffding` Obeys $\delta$? | `Hoeffding` 3× Shift Median Delay |
 |---|---:|:---:|---:|---:|:---:|---:|
@@ -33,22 +34,22 @@ All 7 critique items from independent cleanroom white-box review (plus all Round
 | **Heavy-Tailed Student-$t_3$** | `0.88310` / `0.89200` | **No (violates)** | `8.0` ticks | **`0.00000` / `0.00000`** | **Yes** | `145.0` ticks (`90.4%` det.) |
 | **Autocorrelated AR(1) ($\rho = 0.5$)** | `0.02410` / `0.02850` | **No (violates)** | `5.0` ticks | **`0.00000` / `0.00000`** | **Yes** | `56.0` ticks |
 
-6. **Per-Tool Budgets, Rate Limits, Capability Expiry/Revocation & Hash-Chained Audit Ring (Item #6 — Z3 Proof 8):**
-   - Adds per-tool budget caps (`tool_cap` / `tool_used[SB_MAX_TOOLS]`), tumbling-window rate limits (`rate_limit_count`, `rate_window_steps`), capability expiry & live revocation (`cap_expires_seq`, `sb_revoke_caps` with atomic lease wipe), and a zero-malloc FNV-1a-64 hash-chained append-only audit ring (`sb_audit_entry_t`, `sb_audit_verify_chain`).
-7. **8-Flag Adversarial CTF & Worst-Case Amplification Hardening (Item #7):**
+6. **Per-Tool Budgets, Rate Limits, Capability Expiry/Revocation & Hash-Chained Audit Ring (Z3 Proof 8):**
+   - Adds per-tool budget caps (`tool_cap` / `tool_used[SB_MAX_TOOLS]`), anchored tumbling-window rate limits (`rate_limit_count`, `rate_window_steps` — permits up to `2M − 1` grants across a window boundary), capability expiry & live revocation (`cap_expires_seq`, `sb_revoke_caps` with atomic lease wipe), and a zero-malloc FNV-1a-64 / splitmix64 hash-chained append-only audit ring (`sb_audit_entry_t`, `sb_audit_verify_chain`). *(Honest note: the hash chain is **unkeyed** with `head_hash` stored inside `sb_state_t`, so it detects accidental/partial corruption or mismatch against an externally logged head hash—not forgery by a writer with access to `sb_state_t`—and deny entries zero `tool_id`/`path`/`op`.)*
+7. **8-Flag Adversarial CTF & Worst-Case Amplification Hardening:**
    - Expanded [`SimplexBarrier-Challenge`](https://github.com/RHexarn/SimplexBarrier-Challenge) to **8 flags**, adding `FLAG_6_TOCTOU_SYMLINK_RACE`, `FLAG_7_POISONED_TOOL_AND_SENSOR_REPLAY`, and `FLAG_8_AMPLIFICATION_DOS` (**8 / 8 HELD** on both Windows `hypothesis` and Linux WSL POSIX).
-   - Optimized `sb_galois_canonicalize` worst-case latency from `7.00 µs` (v5.1) down to **`3.31 µs` p99** (`1.95 µs` p50), cutting worst-case-to-typical amplification to **`5.91×` p50 / `6.76×` p99**.
+   - Fresh solo `v6.1` C99 worst-case (156B, 3-layer `%`, 8-hop alias chain) latency dropped to **`p50 = 2.180 µs`, `p99 = 4.040 µs`** (vs `7.00 µs` p99 in v5.1), with amplification **`3.46×` p50 / `5.61×` p99**.
 
 ---
 
-## Core Verification Summary (Fresh v6 Artifacts)
+## Core Verification Summary (Fresh v6.1 Artifacts)
 
 - **22 / 22 Pure-`Init` Lean 4.37.1 Theorems (`SimplexBarrierPCC.lean`):** `0 sorry`, `0 warnings`, `0 native_decide`, standard axioms `[propext, Classical.choice, Quot.sound]` only.
-- **8 / 8 Z3 5.5.0 SMT Certificates (`verify_z3_certificates.py`, `13.4–33.3 s`):** All `unsat`, non-vacuous `sat`, and mutation checks pass.
+- **8 / 8 Z3 5.5.0 SMT Certificates (`verify_z3_certificates.py`, `17 s` cleanroom run):** All `unsat`, non-vacuous `sat`, and mutation checks pass.
 - **Pure ISO C99 Header (`simplex_barrier_pcc.h`):** `0 malloc`, `0 floats`, `0 __int128`, `0` hot-path divisions; **0 warnings** on Clang 23.1.7 & GCC 16.2.1 (`-std=c99 -O2 -Werror -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wstrict-prototypes -Wcast-qual -fsanitize=address,undefined`).
-- **200,000-Call C99 v6 Latency (`wsl:clang`):** Typical **`p50 = 0.330 µs`, `p99 = 0.490 µs`, `p99.9 = 0.630 µs`**; Worst-case (156B, 3-layer `%`, 8-hop alias chain) **`p50 = 1.951 µs`, `p99 = 3.310 µs`, `p99.9 = 10.690 µs`** (**`5.91×` p50 / `6.76×` p99**).
-- **Clang `libFuzzer` + ASan/UBSan (`tests/fuzz_simplex.c`):** **`393,000+`** v6 executions (incl. `100,000` independent auditor-carbon R3 runs asserting monotone `st.h_q[k] <= sb_clamp_domain(pre_h[k])` on every failsafe): **0 crashes, 0 UBSan errors, 0 invariant violations**.
-- **Differential Parity:** **`10,000 / 10,000`** 3-way Lean 4 ↔ C99 ↔ Python canonicalizer (**`0` mismatches**) + **`10,000 / 10,000`** 75-input / 30-output C99 v6 ↔ Python v6 step transitions incl. audit chain hash (**`0` mismatches**).
+- **200,000-Call Solo C99 v6.1 Latency (`wsl:clang`, `simplex_verified_results.json`):** Typical **`p50 = 0.630 µs`, `p99 = 0.720 µs`, `p99.9 = 1.170 µs`**; Worst-case (156B, 3-layer `%`, 8-hop alias chain) **`p50 = 2.180 µs`, `p99 = 4.040 µs`, `p99.9 = 14.921 µs`** (**`3.46×` p50 / `5.61×` p99**).
+- **Clang `libFuzzer` + ASan/UBSan (`tests/fuzz_simplex.c`):** `90,780` v6.1.1 runs asserting `st.h_q[k] == sb_clamp_domain(pre_h[k])` on every invalid sensor frame (`+ 262,000` Opus R2 v6.1 runs): **0 crashes, 0 UBSan errors, 0 invariant violations**.
+- **Differential Parity:** **`10,000 / 10,000`** 3-way Lean 4 ↔ C99 ↔ Python canonicalizer (**`0` mismatches**, `3.15 s` Lean) + **`10,000 / 10,000`** 75-input / 30-output C99 v6.1 ↔ Python v6.1 step transitions incl. audit chain hash (**`0` mismatches**).
 - **100,000,000-Step Null $H_0$ Ville Audit (5 seeds × 10,000 trials × $T = 2000$):** Mean FPR **`0.00004`**, max **`0.00010 ≤ δ = 0.001`**; 3× shift median delay **`5.0` ticks** (`t0=20`) / **`8.0` ticks** (`t0=10,000`).
 - **5-Seed Unclamped, Strictly Causal, Fair-Coverage (`h_init ∈ [0.20, 1.85]`) Closed-Loop Adversarial Pareto (`dwell_max = 3`, ZERO hidden `d_actual` clamp):**
 
@@ -65,7 +66,7 @@ All 7 critique items from independent cleanroom white-box review (plus all Round
 
 ## Companion "Break the Shield" Public CTF Arena
 
-Try to break the shield yourself via **[`RHexarn/SimplexBarrier-Challenge`](https://github.com/RHexarn/SimplexBarrier-Challenge)**, updated in lockstep to **v6** (8 flags, live Linux `openat2(2)` TOCTOU race, closed-loop poisoned tool output + sensor replay/skew/jump attacks, and worst-case amplification DoS).
+Try to break the shield yourself via **[`RHexarn/SimplexBarrier-Challenge`](https://github.com/RHexarn/SimplexBarrier-Challenge)**, updated in lockstep to **v6.1** (8 flags, live Linux `openat2(2)` TOCTOU race, closed-loop poisoned tool output + sensor replay/skew/jump attacks, and worst-case amplification DoS).
 
 ---
 
@@ -97,7 +98,7 @@ clang -std=c99 -O2 -g -Wall -Wextra -Werror -Wpedantic -Wconversion -Wsign-conve
       -Wshadow -fsanitize=thread -pthread \
       -I. tests/test_concurrency_c99.c -o /tmp/test_tsan && /tmp/test_tsan
 
-# 6. Hardened v6 Clang libFuzzer + ASan/UBSan
+# 6. Hardened v6.1 Clang libFuzzer + ASan/UBSan
 clang -std=c99 -O1 -g -Wall -Wextra -Werror -Wpedantic \
       -fsanitize=fuzzer,address,undefined -I. tests/fuzz_simplex.c -o /tmp/fuzz_simplex
 /tmp/fuzz_simplex -max_total_time=15 -print_final_stats=1
@@ -107,4 +108,4 @@ python benchmark_adversarial.py
 ```
 
 ## License
-MIT License — see [`LICENSE`](LICENSE). Full 10-round hostile + cleanroom white-box audit trail and honest verification boundaries in [`HOSTILE_AUDIT_REPORT.md`](HOSTILE_AUDIT_REPORT.md).
+MIT License — see [`LICENSE`](LICENSE). Full 12-round hostile + cleanroom white-box audit trail and honest verification boundaries in [`HOSTILE_AUDIT_REPORT.md`](HOSTILE_AUDIT_REPORT.md).

@@ -747,10 +747,13 @@ static inline sb_reason_t sb_continuous_check(
     const sb_sensor_ctx_t *ctx,
     const sb_proposal_t   *prop
 ) {
-    /* 1. Environmental shift alarm FIRST so malformed proposals can NEVER mask e_process_trig! */
+    /* 1. Environmental shift alarm FIRST so missing/malformed proposals can NEVER mask e_process_trig! */
     if (ctx->e_process_trig) return SB_ERR_EPROCESS;
 
-    /* 2. Trusted actuator bounds [u_min_q, u_max_q] */
+    /* 2. Missing/unparseable proposal -> in-mode safe backup actuation (no BACKUP latch; closes Opus F3) */
+    if (!prop) return SB_ERR_DOMAIN;
+
+    /* 3. Trusted actuator bounds [u_min_q, u_max_q] */
     if (prop->u_q < p->u_min_q || prop->u_q > p->u_max_q) return SB_ERR_DOMAIN;
 
     /* 3. ALL k < n_cbfs outward-quantized CBFs + jump margins, simultaneously */
@@ -805,9 +808,10 @@ static inline bool sb_backup_step(
 }
 
 /* Guaranteed fail-safe backup whenever policy is valid but sensor or state fails validation.
- * Monotone non-increasing (`new_h <= old_h`) and per-channel consistency-checked so NO rejected
- * sensor frame (skew, replay, out-of-domain, x_hi<0, or upward jump) can ever inflate `s->h_q`,
- * and negative/corrupt `h_meas` never wipes `s->h_q` to 0 to brick subsequent honest frames. */
+ * Invalid sensor frames ALWAYS pass `trust_meas = false` so NO rejected sensor frame (static
+ * invalidity including `x_hi`, skew, out-of-envelope disturbance, replay, or upward jump) can
+ * ever alter `s->h_q`. For valid-sensor + invalid-state failsafes (`trust_meas = true`), the
+ * per-channel consistency check and `min(cand, old_h)` ensure monotone non-increase (`new_h <= old_h`). */
 static inline sb_exec_grant_t sb_failsafe_backup(
     const sb_policy_t     *p,
     sb_state_t            *s,
@@ -831,26 +835,22 @@ static inline sb_exec_grant_t sb_failsafe_backup(
             if (trust_meas && fresh) {
                 int64_t hm = ctx->h_meas_q[k];
                 int64_t ha = ctx->h_meas_alt_q[k];
+                int64_t de = ctx->d_env_q[k];
+                int64_t da = ctx->d_actual_q[k];
                 bool est_ok = (hm >= 0 && hm <= SB_DOMAIN_LIMIT_Q32) &&
                               (ha >= 0 && ha <= SB_DOMAIN_LIMIT_Q32) &&
                               (hm - ha <= p->max_sensor_skew_q) &&
-                              (ha - hm <= p->max_sensor_skew_q);
+                              (ha - hm <= p->max_sensor_skew_q) &&
+                              (de >= 0 && de <= p->d_max_q[k]) &&
+                              (da >= -SB_DOMAIN_LIMIT_Q32 && da <= de);
                 bool jump_bad = s->has_stepped &&
                                 (sh >= 0 && sh <= SB_DOMAIN_LIMIT_Q32) &&
                                 (hm > sh + p->u_max_q + p->max_h_jump_q);
                 chan_ok = est_ok && !jump_bad;
             }
             if (chan_ok) {
-                int64_t hm = ctx->h_meas_q[k];
-                int64_t da = ctx->d_actual_q[k];
-                if (da > SB_DOMAIN_LIMIT_Q32) {
-                    s->h_q[k] = 0;
-                } else if (da >= -SB_DOMAIN_LIMIT_Q32) {
-                    int64_t cand = sb_clamp_domain(hm + p->u_backup_q - da);
-                    s->h_q[k] = (cand < old_h) ? cand : old_h;
-                } else {
-                    s->h_q[k] = old_h;
-                }
+                int64_t cand = sb_clamp_domain(ctx->h_meas_q[k] + p->u_backup_q - ctx->d_actual_q[k]);
+                s->h_q[k] = (cand < old_h) ? cand : old_h;
             } else {
                 s->h_q[k] = old_h;
             }
@@ -903,9 +903,9 @@ static inline sb_exec_grant_t sb_shield_step_core(
         return grant;
     }
     if (!sb_sensor_valid(p, ctx)) {
-        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_SENSOR, true);
+        return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_SENSOR, false);
     }
-    if (!s || !prop) {
+    if (!s) {
         return sb_failsafe_backup(p, s, ctx, SB_ERR_INVALID_STATE, true);
     }
 

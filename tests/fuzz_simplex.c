@@ -257,23 +257,26 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
         int64_t   pre_h[SB_MAX_CBFS];
         memcpy(pre_h, st.h_q, sizeof(pre_h));
 
-        sb_exec_grant_t g = sb_shield_step(&pol, &st, &ctx, &prop);
+        const sb_proposal_t *prop_ptr = ((c[38] & 31u) == 0u) ? NULL : &prop;
+        sb_exec_grant_t g = sb_shield_step(&pol, &st, &ctx, prop_ptr);
 
         if (sensor_was_bad || state_was_bad || dyn_bad) {
             assert(!g.discrete_granted && g.continuous_used_backup && g.u_exec_q == pol.u_backup_q);
             assert(st.mode == SB_MODE_BACKUP && st.clean_streak == 0u);
             for (uint32_t i = 0u; i < SB_MAX_LEASES; i++) assert(!st.leases[i].active);
-            /* V6-H3/H4: EVERY failsafe step is monotone non-increasing in h_q! */
+            /* V6-H3/H4 + Opus F1: EVERY failsafe step is monotone non-increasing in h_q! */
             for (uint32_t k = 0u; k < pol.n_cbfs; k++) {
                 assert(st.h_q[k] <= sb_clamp_domain(pre_h[k]));
             }
-            /* V6-H1 + V6-H2: replay AND upward-jump leave trusted h_q and last_sensor_seq untouched! */
-            if (!sensor_was_bad && !state_was_bad && dyn_bad) {
+            /* V6-H1/H2/F1c: ANY invalid sensor frame (static OR replay OR upward-jump) leaves
+             * trusted h_q (clamped) and last_sensor_seq completely untouched! */
+            if (sensor_was_bad || (!state_was_bad && dyn_bad)) {
                 assert(st.last_sensor_seq == pre_last);
-                for (uint32_t k = 0u; k < pol.n_cbfs; k++) assert(st.h_q[k] == pre_h[k]);
+                for (uint32_t k = 0u; k < pol.n_cbfs; k++) assert(st.h_q[k] == sb_clamp_domain(pre_h[k]));
             }
         } else if (pre_mode != SB_MODE_BACKUP && !ctx.e_process_trig) {
-            assert(st.mode != SB_MODE_BACKUP); /* anti-starvation */
+            assert(st.mode != SB_MODE_BACKUP); /* anti-starvation (even on prop_ptr == NULL!) */
+            if (!prop_ptr) assert(!g.discrete_granted && g.reason == SB_ERR_DOMAIN && g.u_exec_q == pol.u_backup_q);
         }
         if (g.discrete_granted) {
             assert(!sensor_was_bad && !state_was_bad && !dyn_bad && g.reason == SB_OK);

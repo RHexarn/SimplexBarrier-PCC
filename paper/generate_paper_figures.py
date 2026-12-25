@@ -38,23 +38,27 @@ def compute_sample_trajectory() -> dict:
     drift_nom = closed_form_latency_drift(0.06, 2, 0.10)
     drift_shift = closed_form_latency_drift(0.18, 2, 0.10)
     pol = Policy(
-        alpha_lo_q=to_q32_floor(0.25),
-        d_max_q=to_q32_ceil(drift_shift),
-        d_jump_q=0,
+        n_cbfs=1,
+        n_dims=2,
+        alpha_lo_q=(to_q32_floor(0.25),),
+        d_max_q=(to_q32_ceil(drift_shift),),
+        d_jump_q=(0,),
         u_min_q=to_q32_floor(-1.00),
         u_max_q=to_q32_floor(1.00),
         u_backup_q=to_q32_floor(drift_shift + 0.12),
-        h_backup_q=to_q32_ceil(0.55),
-        a1=2, a2=3, b_safe=1000,
+        h_backup_q=(to_q32_ceil(0.55),),
+        a=(2, 3), b_safe=1000,
         blast_cap=1000, max_staged_leases=4, dwell_max=3,
         allowed_prefix="/safe/",
         aliases=(),
         tools=(ToolRule(tool_id=1, req_cap=0x01, min_cost=0, is_irreversible=False, requires_path=True),),
         case_insensitive=False,
+        max_sensor_skew_q=to_q32_ceil(0.10),
+        max_h_jump_q=to_q32_ceil(0.50),
     )
     rng_t = np.random.default_rng(7)
     h_real = 0.75
-    st_t = State(h_q=to_q32_floor(h_real), cap_mask=0x03)
+    st_t = State(h_q=[to_q32_floor(h_real)], cap_mask=0x03)
     g_t = VilleMixtureShiftGuard(sigma0=sigma0, shift_mult=3.0, delta=0.001)
     h_hist, mode_hist = [], []
     prev_r = 0.0
@@ -71,16 +75,19 @@ def compute_sample_trajectory() -> dict:
         )
         u_try = -h_real - 1e-7 if t == 10 else (-0.06 if h_real > 0.35 else 0.08)
         d_env_q = to_q32_ceil(min(drift_shift, drift_nom * d_sc))
+        hm_q = to_q32_floor(h_real)
         ctx = SensorCtx(
-            h_meas_q=to_q32_floor(h_real),
-            d_env_q=d_env_q,
-            d_actual_q=to_q32_ceil(prev_d),
-            x1_hi=100, x2_hi=100,
+            h_meas_q=(hm_q,),
+            h_meas_alt_q=(hm_q,),
+            d_env_q=(d_env_q,),
+            d_actual_q=(to_q32_ceil(prev_d),),
+            x_hi=(100, 100),
+            sensor_seq=t + 1,
             e_process_trig=e_t, soft_stage=soft_t,
         )
         prop = Proposal(
             tool_id=1, raw_path="/safe/ok.json", u_q=to_q32_floor(u_try),
-            farkas_lam0=1, farkas_lam1=2, farkas_lam2=3,
+            farkas_lam0=1, farkas_lam=(2, 3),
             atten_cap_mask=0x03, extra_cost=0, op=ActionOp.COMMIT,
         )
         g = shield_step(pol, st_t, ctx, prop)
@@ -90,7 +97,7 @@ def compute_sample_trajectory() -> dict:
         mode_hist.append(int(st_t.mode))
         prev_r = r_now
         prev_d = d_act
-    return {"h": h_hist, "mode": mode_hist, "h_backup": pol.h_backup_q / SB_SCALE_Q32}
+    return {"h": h_hist, "mode": mode_hist, "h_backup": pol.h_backup_q[0] / SB_SCALE_Q32}
 
 
 def build_fig1(data: dict, paper_dir: Path) -> None:
@@ -115,8 +122,8 @@ def build_fig1(data: dict, paper_dir: Path) -> None:
         "Float64\n(tol=0)",
         "Q32 Static\n(3x Margin)",
         "Q32 Binary\nVille",
-        "PCC v5\n(Agile)",
-        "PCC v5\n(JumpMargin)",
+        "PCC v6.1\n(Agile)",
+        "PCC v6.1\n(JumpMargin)",
     ]
     ex_pct = [100.0 * r["exact_unsafe_total"] / r["episodes"] for r in pareto_rows]
     dl_pct = [100.0 * r["unannounced_delay_transient_breaches"] / r["episodes"] for r in pareto_rows]
@@ -243,13 +250,13 @@ def build_fig2(data: dict, paper_dir: Path) -> None:
     draw_box(
         ax, 0.030, 0.50, 0.196, 0.37,
         "Untrusted AI Agent\n& Float QP Solver",
-        "LLM tool calls, raw paths,\nfloat u_prop, candidate\n2D Farkas duals (λ0,λ1,λ2),\nlease op & cap narrowing\n(Zero TCB authority)",
+        "LLM tool calls, raw paths,\nfloat u_prop, candidate\nN-D Farkas duals (λ0..λN),\nlease op & cap narrowing\n(Zero TCB authority)",
         fc="#FED7D7", ec="#C53030", title_color="#742A2A", fontsize=7.8,
     )
     draw_box(
         ax, 0.030, 0.10, 0.196, 0.30,
         "UntrustedProposal\n(Wire Struct)",
-        "tool_id, raw_path (≤256B)\nu_q, farkas_lam{0,1,2}\natten_cap_mask, lease_id\nextra_cost, op",
+        "tool_id, raw_path (≤256B)\nu_q, farkas_lam[0..N-1]\natten_cap_mask, lease_id\nextra_cost, op",
         fc="#FFFFFF", ec="#C53030", title_color="#9B2C2C", fontsize=7.6,
     )
     draw_arrow(ax, 0.128, 0.495, 0.128, 0.408, color="#9B2C2C", label="proposes")
@@ -257,32 +264,32 @@ def build_fig2(data: dict, paper_dir: Path) -> None:
     draw_box(
         ax, 0.298, 0.65, 0.218, 0.22,
         "Immutable Policy (TCB)",
-        "Actuator [u_min, u_max], d_jump_q\nPre-canon prefix & aliases\nTool table (reqCap, minCost,\nisIrreversible), blastCap, dwell",
-        fc="#EBF8FF", ec="#2B6CB0", title_color="#2A4365", fontsize=7.3,
+        "Actuator [u_min, u_max], d_jump_q\nPre-canon prefix & aliases\nTool caps, rate limits, blastCap,\nmax_skew, max_jump, dwell",
+        fc="#EBF8FF", ec="#2B6CB0", title_color="#2A4365", fontsize=7.1,
     )
     draw_box(
         ax, 0.298, 0.375, 0.218, 0.235,
-        "SensorCtx & 7-Comp.\nVille Shift Guard",
-        "Sensor-anchored h_meas_q\n6-Geo + 1-Poly (1/(t(t+1)))\nAnytime FPR ≤ δ = 0.001\nd_env_q, d_act_q, x1/x2_hi",
-        fc="#EBF8FF", ec="#2B6CB0", title_color="#2A4365", fontsize=7.3,
+        "Dual SensorCtx & Shift\nGuards (Ville / Hoeffding)",
+        "h_meas_q + h_meas_alt_q\nMonotonic sensor_seq, skew/jump\n6-Geo+1-Poly Ville (FPR≤0.001)\n+ Bounded Hoeffding Guard",
+        fc="#EBF8FF", ec="#2B6CB0", title_color="#2A4365", fontsize=7.0,
     )
 
     draw_box(
         ax, 0.556, 0.09, 0.234, 0.78,
-        "Pure ISO C99 Micro-Kernel\nsimplex_barrier_pcc.h (v5.1)",
+        "Pure ISO C99 Micro-Kernel\nsimplex_barrier_pcc.h (v6.1)",
         "0 malloc · 0 floats · 0 __int128\n0 hot-path divisions\n\n"
         "1. Policy/Sensor/State Guard\n"
-        "   (fail-safe BACKUP on OOB/neg h)\n"
+        "   (invalid sensor: h_q unchanged)\n"
         "2. Galois Path Canonicalizer\n"
-        "   (no '..', prefix norm, ASCII fold)\n"
-        "3. Exact-Path+Cost Lease Slots\n"
-        "   (64-bit Cap Lattice, strcmp==0)\n"
-        "4. Q32.32 Floor-CBF + d_jump_q\n"
-        "   + [u_min,u_max] + 2D Farkas\n"
+        "   (Lean Thm 19 + 3-way 10k diff)\n"
+        "3. Exact Leases, Tool Caps,\n"
+        "   Rate Limit, Expiry & Audit Ring\n"
+        "4. M≤4 CBF + d_jump_q +\n"
+        "   [u_min,u_max] + N≤8 Farkas\n"
         "5. Non-Starving 1-Tick Fallback\n"
         "   vs e_process BACKUP Recovery\n"
         f"   p99: {p99_typ:.2f} µs typ / {p99_wc:.2f} µs worst",
-        fc="#FFFFFF", ec="#276749", title_color="#1C4532", lw=1.8, fontsize=7.4,
+        fc="#FFFFFF", ec="#276749", title_color="#1C4532", lw=1.8, fontsize=7.3,
     )
 
     draw_box(
@@ -293,16 +300,16 @@ def build_fig2(data: dict, paper_dir: Path) -> None:
     )
     draw_box(
         ax, 0.822, 0.10, 0.148, 0.33,
-        "OS Tool Proxy &\nPlant Actuator",
-        "openat2 / realpath\n+ O_NOFOLLOW\nBank Ledger / Plant\n(External Canary)",
-        fc="#E6FFFA", ec="#2C7A7B", title_color="#234E52", fontsize=7.4,
+        "sb_exec_shim.h &\nPlant Actuator",
+        "Linux openat2(2) BENEATH\n| NO_SYMLINKS + Mutex\nBank Ledger / Plant\n(External Canary)",
+        fc="#E6FFFA", ec="#2C7A7B", title_color="#234E52", fontsize=7.2,
     )
 
     draw_box(
         ax, 0.298, 0.08, 0.218, 0.21,
         "Machine-Checked Proof Base",
-        "18/18 Lean 4.37.1 Theorems\n7/7 Z3 SMT Certificates\n605k+ libFuzzer (ASan/UBSan)\n10k C99↔Py Bit-Exact Diff",
-        fc="#FAF5FF", ec="#6B46C1", title_color="#44337A", fontsize=7.2,
+        "22/22 Lean 4.37.1 Theorems\n8/8 Z3 SMT Certificates\n72k TOCTOU · 96k TSan (0 race)\n10k 3-Way Canon & Step Diff",
+        fc="#FAF5FF", ec="#6B46C1", title_color="#44337A", fontsize=7.0,
     )
 
     draw_arrow(ax, 0.232, 0.332, 0.552, 0.332, color="#C53030", label="untrusted proposal", lx=0.405, ly=0.332, ls="--")
@@ -322,7 +329,7 @@ def main() -> None:
     data = json.loads((ROOT / "simplex_verified_results.json").read_text(encoding="utf-8"))
     build_fig1(data, paper_dir)
     build_fig2(data, paper_dir)
-    print(f"Generated v5.1 vector PDFs & PNGs in {paper_dir} and {ROOT}")
+    print(f"Generated v6.1 vector PDFs & PNGs in {paper_dir} and {ROOT}")
 
 
 if __name__ == "__main__":

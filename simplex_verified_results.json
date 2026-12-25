@@ -1,25 +1,25 @@
 {
-  "version": "v6",
+  "version": "v6.1",
   "c99_compiler_backend": "wsl:clang",
   "c99_latency_benchmark": {
     "typical": {
       "n": 200000,
-      "p50_ns": 330,
-      "p99_ns": 490,
-      "p999_ns": 630,
-      "max_ns": 27550
+      "p50_ns": 630,
+      "p99_ns": 720,
+      "p999_ns": 1170,
+      "max_ns": 66743
     },
     "worst_case": {
       "n": 200000,
       "len": 156,
-      "p50_ns": 1951,
-      "p99_ns": 3310,
-      "p999_ns": 10690,
-      "max_ns": 305875
+      "p50_ns": 2180,
+      "p99_ns": 4040,
+      "p999_ns": 14921,
+      "max_ns": 1527443
     },
     "amplification": {
-      "p50_ratio": 5.91,
-      "p99_ratio": 6.76
+      "p50_ratio": 3.46,
+      "p99_ratio": 5.61
     }
   },
   "differential_3way_canon_lean_c99_python": {
@@ -30,7 +30,7 @@
     "lean_vs_python_mismatches": 0,
     "c99_vs_python_mismatches": 0,
     "all_3way_exact": true,
-    "lean_elapsed_s": 2.126,
+    "lean_elapsed_s": 3.151,
     "first_mismatch": null
   },
   "differential_c99_vs_python": {

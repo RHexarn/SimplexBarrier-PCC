@@ -1,0 +1,74 @@
+{
+  "version": "v6",
+  "z3_version": "5.5.0",
+  "all_passed": true,
+  "elapsed_ms": 16766.92,
+  "proofs": [
+    {
+      "name": "Proof 1: Outward-Quantized Floor-CBF Real-Bridge Soundness",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 2: General N-Dim (N<=8) Polytope Farkas-Dual Unreachability at 2^27 Bounds",
+      "direct_2d": "unsat",
+      "direct_4d": "unsat",
+      "per_coordinate_lemma": "unsat",
+      "compose_8d": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 3: C99 v6 4-CBF + Sensor-Jump/Skew + 8-D Farkas Overflow Freedom & uint64 Split-Mul",
+      "bv_4cbf_jump_skew_failsafe": "unsat",
+      "split_floor_mul": "unsat",
+      "farkas_8d_product_and_prefix_bound": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 4: Offline Dual-Clock Lease-Staging Optimality (H* = 7)",
+      "H_le_6": "unsat",
+      "H_eq_7": "sat",
+      "optimal_schedule": {
+        "read_cfg": 0,
+        "canon_path": 1,
+        "ctrl_actuate": 1,
+        "stage_alias": 3,
+        "stage_pay": 5,
+        "audit_commit": 7
+      },
+      "passed": true
+    },
+    {
+      "name": "Proof 5: Closed-Form Latency Drift Envelope (tau=2,3)",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 6: 64-bit Capability Lattice Transitive Non-Escalation",
+      "status": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 7: Multi-Step Symbolic Lease-Slot Conservation, TOCTOU & Abort Restoration",
+      "multistep_3step_conservation": "unsat",
+      "lease_swap_toctou_blocked": "unsat",
+      "exact_abort_restoration": "unsat",
+      "passed": true
+    },
+    {
+      "name": "Proof 8: Per-Tool + Global Budget Conservation, Rate-Limit Window Bound, Hoeffding Certificate & u64 Budget-Check Exactness",
+      "per_tool_global_conservation_3step": "unsat",
+      "conservation_non_vacuous": "sat",
+      "mutation_no_tool_guard_detected": "sat",
+      "rate_limit_window_bound": "unsat",
+      "hoeffding_lambda_grid": {
+        "0.5": "unsat",
+        "1.0": "unsat",
+        "2.0": "unsat",
+        "4.0": "unsat"
+      },
+      "u64_budget_fits_exact": "unsat",
+      "passed": true
+    }
+  ]
+}

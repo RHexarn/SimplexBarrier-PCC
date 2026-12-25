@@ -1157,7 +1157,7 @@ def main() -> int:
     out_json.write_text(
         json.dumps(
             {
-                "version": "v6",
+                "version": "v6.1",
                 "c99_compiler_backend": backend,
                 "c99_latency_benchmark": c99_bench,
                 "differential_3way_canon_lean_c99_python": canon_3way,
