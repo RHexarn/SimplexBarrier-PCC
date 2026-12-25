@@ -12,9 +12,13 @@ Imagine giving an AI agent—or a robot—the keys to your files, your bank card
 SimplexBarrier-PCC is a tiny, locked-down bouncer that stands between the AI and the real world. Every time the AI wants to act, it runs in under a microsecond using exact integer math (no sloppy decimal rounding, no dynamic memory) and enforces hard rules the AI can never edit:
 
 • No sneaking out of bounds: Trick file paths, hidden shortcuts, and mid-second symlink swaps are stopped at both the string level and the Linux kernel level (openat2).
+
 • No draining budgets or faking permissions: Global and per-tool spending caps, rate limits, expiring permissions, and locked reservation slots block "death by a thousand tiny charges" and swap tricks.
+
 • No crashing the machine or fooling the sensors: Exact integer control barriers keep the physical system inside its safe zone. If a sensor glitches, repeats old data, or spikes impossibly, the shield ignores the bad reading and takes the wheel in backup mode without getting stuck.
+
 • Spots when the world changes: Built-in statistical shift alarms catch sudden drift—including a heavy-tail-proof Hoeffding guard that holds up even when real-world noise stops behaving nicely.
+
 • Openly battle-tested: Backed by 22 machine-checked Lean 4.37.1 proofs (standard axioms only), 8 Z3 SMT certificates, strict Clang/GCC ASan/UBSan + ThreadSanitizer suites, 12 rounds of hostile multi-model red-teaming, and an independent review (REVIEW_v6.md)—plus a public 8-flag "Break the Shield" CTF arena where anyone can try to beat it.
 
 *Project Vitruvian — explicitly differentiated from `SafeBarrier-AV` (standalone continuous AV SOS-CBF) and `agent.lean` (static discrete ACL gates) by unifying a strict 3-way trust-boundary discrete capability/Galois/exact-slot-lease/audit-ring micro-kernel with multi-CBF ($M \le 4$) actuator-bounded sensor-defense-in-depth Q32.32 floor-CBF + first-class integer 1-step jump margin (`Policy.d_jump_q`) + general $N$-dim ($N \le 8$) polytope Farkas dual checking, non-starving anti-DoS proposal rejection, guaranteed monotone non-inflating fail-safe Dual-Clock Simplex backup, a real POSIX `openat2` + mutex execution shim, and both Gaussian-calibrated and distribution-free Hoeffding anytime-valid shift guards.*
